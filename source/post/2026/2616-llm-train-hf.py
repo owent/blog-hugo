@@ -216,6 +216,8 @@ class KimiLinearDeltaAttention(nn.Module):
 
     # 块内按位置对和 Key 通道构造衰减张量，用较短的块限制 FP32 中间张量大小。
     _chunk_size = 16
+    _chunks_per_group = 64
+    _groups_per_prefill_tile = 8
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -234,61 +236,120 @@ class KimiLinearDeltaAttention(nn.Module):
         self.norm = nn.RMSNorm(self.dim, eps=config.rms_norm_eps)
         self.out = nn.Linear(width, width, bias=False)
 
-    def _short_convolution(self, qkv, valid, history):
-        # 将本次有效投影依次放到缓存后面，PAD 放到有效投影之后。每个位置都有唯一的目标下标。
-        consumed = valid.long().cumsum(dim=-1)
-        positions = torch.arange(qkv.shape[1], device=qkv.device)
-        packed_index = torch.where(valid, consumed - 1, consumed[:, -1:] + positions - consumed)
-        packed = torch.empty_like(qkv).scatter(1, packed_index.unsqueeze(-1).expand_as(qkv), qkv)
-        sequence = torch.cat((history.transpose(1, 2), packed), dim=1)
-
-        batch_index = torch.arange(qkv.shape[0], device=qkv.device)[:, None]
+    def _short_convolution(self, qkv, valid, history, all_valid):
+        batch, length, _ = qkv.shape
         kernel = self.conv.weight[:, 0].to(qkv.dtype)
         kernel_size, history_size = kernel.shape[-1], history.shape[-1]
-        # 第 i 个有效 token 的窗口以该 token 结尾。PAD 的卷积结果直接丢弃。
-        start = (history_size + consumed - kernel_size).clamp_min(0)
-        windows = sequence.unfold(1, kernel_size, 1)[batch_index, start]
-        # 对每个通道 c，filtered[i,c] = Σ_r windows[i,c,r] · kernel[c,r]。
-        filtered = (windows * kernel).sum(-1).masked_fill(~valid.unsqueeze(-1), 0)
+        if length == 1:
+            sequence = torch.cat((history, qkv.transpose(1, 2)), dim=-1)
+            filtered = (sequence[..., -kernel_size:] * kernel).sum(-1).unsqueeze(1)
+            next_history = torch.where(valid[:, None, :], sequence[..., -history_size:], history)
+            return filtered.masked_fill(~valid.unsqueeze(-1), 0), next_history
+
+        # 有 PAD 时将有效 token 放在前面，卷积按有效位置前进，历史也只随有效 token 更新。
+        packed = qkv
+        if not all_valid:
+            consumed = valid.long().cumsum(dim=-1)
+            positions = torch.arange(length, device=qkv.device)
+            packed_index = torch.where(valid, consumed - 1, consumed[:, -1:] + positions - consumed)
+            packed = torch.empty_like(qkv).scatter(1, packed_index.unsqueeze(-1).expand_as(qkv), qkv)
+        sequence = torch.cat((history.transpose(1, 2), packed), dim=1)
+
+        # z[i,c] = Σ_r sequence[i+offset+r,c] · kernel[c,r]。每次只读取一个偏移的切片。
+        # K=1 时跳过缓存用的占位槽。低精度乘积在 FP32 中相加。
+        offset = history_size + 1 - kernel_size
+        accum_dtype = torch.float32 if qkv.dtype in (torch.float16, torch.bfloat16) else qkv.dtype
+        filtered = (sequence[:, offset:offset + length] * kernel[:, 0]).to(accum_dtype)
+        for tap in range(1, kernel_size):
+            start = offset + tap
+            filtered.add_(sequence[:, start:start + length] * kernel[:, tap])
+        # 沿用当前设备和 autocast 对 sum 的输出 dtype，CPU BF16 等配置仍在归约后舍入一次。
+        filtered = filtered.to(kernel[:0].sum().dtype)
+        if all_valid:
+            # 单独复制少量尾部位置，缓存无须持有整段投影。
+            return filtered, sequence[:, -history_size:].transpose(1, 2).clone()
+
+        batch_index = torch.arange(batch, device=qkv.device)[:, None]
+        filtered = filtered[batch_index, (consumed - 1).clamp_min(0)].masked_fill(~valid.unsqueeze(-1), 0)
         tail = consumed[:, -1:] + torch.arange(history_size, device=qkv.device)
         return filtered, sequence[batch_index, tail].transpose(1, 2)
 
-    def _chunk(self, q, k, v, log_decay, beta, state):
-        # q、k、v 布局为 [B, H, C, d]。单 token 解码可直接更新状态，省去三角求解。
+    def _chunk_coefficients(self, q, k, log_decay):
+        positions = torch.arange(q.shape[-2], device=q.device)
+        earlier = positions[:, None] > positions[None, :]
+        # 省略批次、头和块编号，块内位置从 1 编号。gamma[i] = p_{0→i}，即论文的 γᵢ。
+        gamma = log_decay.cumsum(dim=-2).exp()
+        # p_{j→i} = exp(Σ_{j<u≤i} log α_u)，对角线为 1，未来位置 j > i 置零。
+        # 直接累加所需区间，避免两个很小的累计保留率相除。
+        log_between = log_decay.unsqueeze(-2).masked_fill(~earlier.unsqueeze(-1), 0)
+        between = log_between.cumsum(dim=-3).masked_fill(earlier.T.unsqueeze(-1), -torch.inf).exp()
+        decayed_keys = between * k.unsqueeze(-3)
+        # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)，query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。
+        key_key, query_key = (decayed_keys @ torch.stack((k, q), dim=-1)).unbind(-1)
+        return gamma, key_key, query_key, decayed_keys[..., -1, :, :].contiguous()
+
+    def _chunk_group(self, q, k, v, log_decay, beta, state, count):
+        # 输入布局为 [B,H,T,d]。单 token 解码按式 (1) 直接更新状态，省去三角求解。
         if q.shape[-2] == 1:
             # D_t = diag(α_t) S_{t-1}，exp(log α_t) 沿 Value 维广播。
             decayed = log_decay.squeeze(-2).exp().unsqueeze(-1) * state
             # 代码用行向量存放 q_tᵀ、k_tᵀ、v_tᵀ。e_tᵀ = β_t (v_tᵀ - k_tᵀ D_t)，S_t = D_t + k_t e_tᵀ。
-            updated = decayed + k.transpose(-1, -2) @ (beta * (v - k @ decayed))
+            error = beta * (v - k @ decayed)
+            updated = decayed + k.transpose(-1, -2) @ error
             # o_tᵀ = q_tᵀ S_t。
             return q @ updated, updated
 
-        positions = torch.arange(q.shape[-2], device=q.device)
-        earlier = positions[:, None] > positions[None, :]
-        # 以下公式省略批次和头维，块内位置 i、j 从 1 编号。from_start 的第 i 项是 p_{0→i}。
-        from_start = log_decay.cumsum(dim=-2).exp()
-        # between[i,j] = p_{j→i} = exp(Σ_{j<u≤i} log α_u)，对角线为 1，未来位置 j > i 置零。
-        # 沿 i 直接累加区间里的 log(α)，避免两个很小的累计保留率相除。
-        log_between = log_decay.unsqueeze(-2).masked_fill(~earlier.unsqueeze(-1), 0)
-        between = log_between.cumsum(dim=-3).masked_fill(earlier.T.unsqueeze(-1), -torch.inf).exp()
-        # decayed_keys[i,j] = p_{j→i} ⊙ k_j，形状为 [B, H, C, C, d]。
-        decayed_keys = between * k.unsqueeze(-3)
-        # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)，query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。
-        key_key, query_key = (decayed_keys @ torch.stack((k, q), dim=-1)).unbind(-1)
+        # 布局为 [B,H,N,C,d]，N=count 是组内块数，取 2 的幂。每块有独立的 C×C 三角系统。
+        q, k, v, log_decay, beta = (t.unflatten(-2, (count, -1)) for t in (q, k, v, log_decay, beta))
+        gamma, key_key, query_key, end_keys = self._chunk_coefficients(q, k, log_decay)
+        end_keys_t = end_keys.transpose(-1, -2)  # 第 j 列是 p_{j→C} ⊙ k_j。
+        # 式 (6)。M = (I + H_γ)⁻¹ B，H_γ[i,j] = β_i · key_key[i,j]（j < i），B = diag(β)。
+        h_gamma = beta * key_key.tril(-1)
 
-        # rhs[i] = β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]。
-        rhs = beta * (v - (from_start * k) @ state)
-        # 解 L E = rhs。L[i,j] = β_i · key_key[i,j]（j < i），L[i,i] = 1，E 的每行是 e_iᵀ。
-        # 原公式是 $(I_C+H_\gamma)E=BV-B(\Gamma_{\mathrm{pre}}\odot K)S_s$
-        # torch.linalg.solve_triangular(A, B) 是对 AX = B 中的 X 进行三角求解的实现
-        #   unitriangular=True 选项会把对角线设为1，即对应原公式里给 H 加上单位矩阵，A=H+I
-        error = torch.linalg.solve_triangular(beta * key_key.tril(-1), rhs, upper=False, unitriangular=True)
-        # o_iᵀ = (p_{0→i} ⊙ q_i)ᵀ S_in + Σ_{j≤i} query_key[i,j] e_jᵀ。输出包含 j = i 的写入。
-        output = (from_start * q) @ state + query_key @ error
-        # S_out = diag(p_{0→C}) S_in + Σ_j (p_{j→C} ⊙ k_j) e_jᵀ，末行的 Key 衰减用于传递块末状态。
-        end_keys = decayed_keys[..., -1, :, :]
-        next_state = from_start[..., -1, :, None] * state + end_keys.transpose(-1, -2) @ error
-        return output, next_state
+        def apply_m(x):
+            # 解 (I + H_γ) Y = B X 即得 M X。unitriangular=True 将对角线按 1 读取，对应公式中的 I。
+            return torch.linalg.solve_triangular(h_gamma, beta * x, upper=False, unitriangular=True)
+
+        initial = state.unsqueeze(-3)
+        if count == 1:
+            # 已知块首状态时，文章中的公式为 $(I_C+H_\gamma)E=BV-B(\Gamma_{\mathrm{pre}}\odot K)S_s$。
+            # 右端第 i 行是 β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]，解 E 的每行是 e_iᵀ。
+            error = apply_m(v - (gamma * k) @ initial)
+            # 式 (8)。S_out = diag(p_{0→C}) S_in + Σ_j (p_{j→C} ⊙ k_j) e_jᵀ。
+            next_state = (gamma[..., -1, :, None] * initial + end_keys_t @ error).squeeze(-3)
+        else:
+            # 式 (7)。一次批量求解得到 U = M V 和 W = M (Γ_pre ⊙ K)。
+            u, w = apply_m(torch.cat((v, gamma * k), dim=-1)).split((v.shape[-1], k.shape[-1]), dim=-1)
+            # 将 E = U - W S_in 代入式 (8)，得到式 (2)–(3) 的 S_out = P S_in + H。
+            # transition 为 P，update 为 H。先求所有块首状态，再并行计算整组的 E 和 O。
+            transition = torch.diag_embed(gamma[..., -1, :]) - end_keys_t @ w
+            update = end_keys_t @ u
+            initial, next_state = self._chunk_states(transition, update, initial)
+            error = u - w @ initial
+
+        # 式 (9)。o_iᵀ = (p_{0→i} ⊙ q_i)ᵀ S_in + Σ_{j≤i} query_key[i,j] e_jᵀ，包含 j = i 的写入。
+        output = (gamma * q) @ initial + query_key @ error
+        return output.flatten(-3, -2), next_state
+
+    @staticmethod
+    def _chunk_states(transition, update, initial):
+        # 向上合并相邻块的状态变换。后块接收前块的输出，所以 P = P_后 P_前，H = P_后 H_前 + H_后。
+        levels = []
+        while transition.shape[-3] > 1:
+            left = transition[..., ::2, :, :]
+            right = transition[..., 1::2, :, :]
+            left_update = update[..., ::2, :, :]
+            levels.append((left, left_update))
+            transition = right @ left
+            update = right @ left_update + update[..., 1::2, :, :]
+
+        # 从组首状态向下求各块的初始状态。左块沿用父节点的初始状态，右块接收左块的末状态。
+        next_state = (transition @ initial + update).squeeze(-3)
+        for left, left_update in reversed(levels):
+            right_initial = left @ initial + left_update
+            initial = torch.stack((initial, right_initial), dim=-3).flatten(-4, -3)
+
+        return initial, next_state
 
     # 逐 token 公式（Kimi Linear 式 1）。S 的形状为 [d_key, d_value]。
     # D_t = diag(α_t) S_{t-1}，e_t = β_t (v_t - D_tᵀ k_t)。
@@ -297,10 +358,35 @@ class KimiLinearDeltaAttention(nn.Module):
     # S_i = diag(p_{0→i}) S_in + Σ_{j≤i} (p_{j→i} ⊙ k_j) e_jᵀ，取 i=C 得到 S_out。
     #   p_{j→i} ⊙ k_j 是向量逐元素乘，对应文章中的公式写成矩阵乘法是 diag(p_{j→i}) k_j
     # o_i = S_inᵀ (p_{0→i} ⊙ q_i) + Σ_{j≤i} [q_iᵀ (p_{j→i} ⊙ k_j)] e_j。
-    #   文章中的公式多了一次转置，所以实际实现的时候要翻转回来
+    #   论文的 o_i 是列向量，代码按行存放 o_iᵀ，因此计算 q_iᵀ S_i。
     # 将 D_i 的展开式代入 e_i，块内一起求解以下单位下三角方程。
     # e_i + β_i Σ_{j<i} [k_iᵀ (p_{j→i} ⊙ k_j)] e_j = β_i [v_i - S_inᵀ (p_{0→i} ⊙ k_i)]。
     def forward(self, x, attention_mask, cache):
+        length = x.shape[1]
+        valid = attention_mask[:, -length:]
+        all_valid = length > 1 and bool(valid.all())
+        history = cache.get_conv_state(self.layer_idx) if cache is not None else None
+        state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
+        tile_size = self._groups_per_prefill_tile * self._chunks_per_group * self._chunk_size
+        if length <= tile_size or torch.is_grad_enabled():
+            output, history, state = self._forward_tile(x, valid, history, state, all_valid)
+        else:
+            # 推理时按段投影并卷积，每段覆盖整数个递推组。只保留输出、下一段所需的卷积历史和递推状态。
+            for start in range(0, length, tile_size):
+                end = min(start + tile_size, length)
+                tile, history, state = self._forward_tile(
+                    x[:, start:end], valid[:, start:end], history, state, all_valid,
+                )
+                if start == 0:
+                    output = tile.new_empty(x.shape)
+                output[:, start:end] = tile
+
+        if cache is not None:
+            cache.update_conv_state(history, self.layer_idx, conv_kernel_size=history.shape[-1])
+            cache.update_recurrent_state(state, self.layer_idx)
+        return output
+
+    def _forward_tile(self, x, valid, history, state, all_valid):
         batch, length, width = x.shape
         qkv = self.qkv(x)
         # 每个头一个写入强度 β，每个 Key 分量一个保留率 α。沿 Value 维广播 α 即可逐行衰减 S。
@@ -308,16 +394,13 @@ class KimiLinearDeltaAttention(nn.Module):
         shape = (batch, length, self.heads, self.dim)
         log_decay = -F.softplus(self.forget(x).reshape(shape).float()) * self.log_rate.float().exp()
         beta = self.write(x).float().sigmoid().unsqueeze(-1)
-        valid = attention_mask[:, -length:]
-        history = cache.get_conv_state(self.layer_idx) if cache is not None else None
-        state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
         if history is None:
             # 通常只存下次还会用到的 K−1 项。K=1 时保留一个槽位供 DynamicCache 标记状态已初始化。
             history = qkv.new_zeros(batch, 3 * width, max(1, self.conv.kernel_size[0] - 1))
         if state is None:
             state = x.new_zeros(batch, self.heads, self.dim, self.dim, dtype=torch.float32)
 
-        filtered, history = self._short_convolution(qkv, valid, history)
+        filtered, history = self._short_convolution(qkv, valid, history, all_valid)
         qkv_by_head = F.silu(filtered.float()).reshape(batch, length, 3, self.heads, self.dim)
         q, k, v = qkv_by_head.permute(2, 0, 3, 1, 4).unbind(0)
         # 每个头用 z / √(Σ z² + ε) 归一化 Q、K，再给 Query 乘 1/√d。
@@ -331,21 +414,22 @@ class KimiLinearDeltaAttention(nn.Module):
         outputs = []
         # 即使线性投影在 AMP 下，块内衰减、三角求解和状态更新也按 FP32 计算。
         with torch.autocast(device_type=x.device.type, enabled=False):
-            for start in range(0, length, self._chunk_size):
-                block = slice(start, start + self._chunk_size)
-                output, state = self._chunk(
-                    q[..., block, :], k[..., block, :], v[..., block, :],
-                    log_decay[..., block, :], beta[..., block, :], state,
-                )
+            start = 0
+            chunk_size = self._chunk_size
+            while start < length:
+                # 树形合并每次取 2 的幂个完整块，最后不足 C 个 token 时单独作为一块。
+                full_chunks = min(self._chunks_per_group, (length - start) // chunk_size)
+                count = 1 << (max(1, full_chunks).bit_length() - 1)
+                end = min(start + count * chunk_size, length)
+                group = (t[..., start:end, :] for t in (q, k, v, log_decay, beta))
+                output, state = self._chunk_group(*group, state, count)
                 outputs.append(output)
+                start = end
 
-        if cache is not None:
-            cache.update_conv_state(history, self.layer_idx, conv_kernel_size=history.shape[-1])
-            cache.update_recurrent_state(state, self.layer_idx)
-        # 逐头按 Value 维做 RMSNorm 并拼接。y_t = W_out [Concat_h RMSNorm(o_t^h) ⊙ sigmoid(gate(x_t))]。
+        # 式 (10) 逐头按 Value 维做 RMSNorm 并拼接。y_t = W_out [Concat_h RMSNorm(o_t^h) ⊙ sigmoid(gate(x_t))]。
         heads = self.norm(torch.cat(outputs, dim=2).transpose(1, 2))
         gated = heads.flatten(2) * self.gate(x).float().sigmoid()
-        return self.out(gated.to(qkv.dtype)) * valid.unsqueeze(-1)
+        return self.out(gated.to(qkv.dtype)) * valid.unsqueeze(-1), history, state
 
 
 class MultiHeadLatentAttention(nn.Module):
