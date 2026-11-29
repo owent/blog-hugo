@@ -279,6 +279,9 @@ class KimiLinearDeltaAttention(nn.Module):
         # rhs[i] = β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]。
         rhs = beta * (v - (from_start * k) @ state)
         # 解 L E = rhs。L[i,j] = β_i · key_key[i,j]（j < i），L[i,i] = 1，E 的每行是 e_iᵀ。
+        # 原公式是 $(I_C+H_\gamma)E=BV-B(\Gamma_{\mathrm{pre}}\odot K)S_s$
+        # torch.linalg.solve_triangular(A, B) 是对 AX = B 中的 X 进行三角求解的实现
+        #   unitriangular=True 选项会把对角线设为1，即对应原公式里给 H 加上单位矩阵，A=H+I
         error = torch.linalg.solve_triangular(beta * key_key.tril(-1), rhs, upper=False, unitriangular=True)
         # o_iᵀ = (p_{0→i} ⊙ q_i)ᵀ S_in + Σ_{j≤i} query_key[i,j] e_jᵀ。输出包含 j = i 的写入。
         output = (from_start * q) @ state + query_key @ error
@@ -292,7 +295,9 @@ class KimiLinearDeltaAttention(nn.Module):
     # S_t = D_t + k_t e_tᵀ，o_t = S_tᵀ q_t。
     # 对一个长度为 C 的块，记 p_{j→i} = ∏_{u=j+1}^{i} α_u，其中 p_{i→i}=1。
     # S_i = diag(p_{0→i}) S_in + Σ_{j≤i} (p_{j→i} ⊙ k_j) e_jᵀ，取 i=C 得到 S_out。
+    #   p_{j→i} ⊙ k_j 是向量逐元素乘，对应文章中的公式写成矩阵乘法是 diag(p_{j→i}) k_j
     # o_i = S_inᵀ (p_{0→i} ⊙ q_i) + Σ_{j≤i} [q_iᵀ (p_{j→i} ⊙ k_j)] e_j。
+    #   文章中的公式多了一次转置，所以实际实现的时候要翻转回来
     # 将 D_i 的展开式代入 e_i，块内一起求解以下单位下三角方程。
     # e_i + β_i Σ_{j<i} [k_iᵀ (p_{j→i} ⊙ k_j)] e_j = β_i [v_i - S_inᵀ (p_{0→i} ⊙ k_i)]。
     def forward(self, x, attention_mask, cache):
