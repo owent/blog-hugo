@@ -351,6 +351,8 @@ class KimiLinearDeltaAttention(nn.Module):
 class MultiHeadLatentAttention(nn.Module):
     """NoPE MLA。缓存每个位置的一份潜向量和各头共享的 Key 分量。"""
 
+    _decode_query_block = 128
+
     def __init__(self, config, layer_idx):
         super().__init__()
         width = config.hidden_size
@@ -365,50 +367,114 @@ class MultiHeadLatentAttention(nn.Module):
         self.up = nn.Linear(self.rank, self.heads * 2 * self.dim, bias=False)
         self.out = nn.Linear(width, width, bias=False)
 
+    def _prefill(self, q, latent, shared, mask):
+        # latent 形状 (B, 1, total, rank), shared 形状 (B, 1, total, shared_dim)
+        # q 形状 (B, heads, total, dim + shared_dim)
+        # prefill时 total == length
+        batch, _, length, _ = q.shape
+        # 每头从潜向量投影出 [K_h; V_h]，再将共享分量拼到 K_h 的末尾。
+        kv = self.up(latent.squeeze(1)).reshape(batch, length, self.heads, 2 * self.dim).transpose(1, 2)
+        # 计算时升维回来，然后分割成K和V矩阵。最终形状都是 (B, heads, total, dim)
+        key, value = kv.chunk(2, dim=-1)
+        key = torch.cat((key, shared.expand(-1, self.heads, -1, -1)), dim=-1)
+        # 将 V 补零到 Q/K 的头维，让 SDPA 能选择融合内核。缩放仍是 1/√(dim+shared_dim)，读出取回原 Value 维。
+        value = F.pad(value, (0, self.shared_dim))
+        if mask.all():
+            # scaled_dot_product_attention 是PyTorch标准注意力的封装，在条件允许时，会使用FlashAttention计算。
+            # 最后取回每头的dim维即可,最终返回形状 (B, heads, total, dim)
+            return F.scaled_dot_product_attention(q, key, value, is_causal=True)[..., :self.dim]
+
+        # NoPE 的因果约束只依赖位置先后。移除 PAD 后保留有效 token 的顺序，仍可使用因果 SDPA。
+        outputs = []
+        for q_row, k_row, v_row, valid in zip(q.split(1), key.split(1), value.split(1), mask, strict=True):
+            # bool类型的掩码转换成True值下标，以便下面子集筛选
+            indices = valid.nonzero(as_tuple=True)[0]
+            # scaled_dot_product_attention 是PyTorch标准注意力的封装，在条件允许时，会使用FlashAttention计算。
+            # 同样最后取回每头的dim维即可
+            active = F.scaled_dot_product_attention(
+                q_row.index_select(-2, indices),
+                k_row.index_select(-2, indices),
+                v_row.index_select(-2, indices),
+                is_causal=True,
+            )[..., :self.dim]
+            # active的形状是 (1, heads, total, dim), 先用和active相同的设备创建全零张量。然后按索引copy active的值
+            outputs.append(active.new_zeros((1, self.heads, length, self.dim)).index_copy(-2, indices, active))
+
+        # 最终把多组 (1, heads, total, dim) 合并回 (B, heads, total, dim)
+        return torch.cat(outputs, dim=0)
+
+    def _read_latent(self, q, latent, shared, mask):
+        # latent 形状 (B, 1, total, rank), shared 形状 (B, 1, total, shared_dim)
+        # q 形状 (B, heads, length, dim + shared_dim)
+        batch, _, length, _ = q.shape
+        total = latent.shape[-2]
+        # up 的每个头依次存 W_K、W_V。qᵀ(W_K c) = (qᵀW_K)c。
+        # 这里拆开方便后面各自计算时通过结合律优化显存消耗
+        key_weight, value_weight = self.up.weight.reshape(self.heads, 2, self.dim, self.rank).unbind(dim=1)
+        # local_q 形状 (B, heads, length, dim), shared_q 形状 (B, heads, length, shared_dim)
+        local_q, shared_q = q.split((self.dim, self.shared_dim), dim=-1)
+        # latent_q 形状 (B, heads, length, rank)
+        latent_q = local_q @ key_weight
+        # 将头和 Query 位置合在同一维，多个头直接读同一份潜向量，保留原缩放 1/√(dim+shared_dim)。
+        latent = latent.squeeze(1) # 形状变为 (B, total, rank)
+        shared = shared.squeeze(1) # 形状变为 (B, total, shared_dim)
+        scale = q.shape[-1]**-0.5  # 这个操作就是对最后一维做 1/√(dim+shared_dim)
+
+        # total是所有的token数，positions -> [0, 1, 2, ..., total - 1]
+        positions = torch.arange(total, device=q.device)
+        outputs = []
+        # 单 token 解码只读一个 Query。续接多 token 时，按 Query 分段限制临时分数矩阵的大小。
+        # 按 _decode_query_block 分块并行计算
+        for start in range(0, length, self._decode_query_block):
+            end = min(length, start + self._decode_query_block)
+            q_latent = latent_q[:, :, start:end].flatten(1, 2) # 把 head 和 length(end-start) 维度合并，以方便后面计算
+            q_shared = shared_q[:, :, start:end].flatten(1, 2) # 把 head 和 length(end-start) 维度合并，以方便后面计算
+            # MLA中的 Q @ 低秩K + Q @ 共享K。
+            scores = (q_latent @ latent.transpose(-1, -2)).float() + (q_shared @ shared.transpose(-1, -2)).float()
+            scores = scores.reshape(batch, self.heads, end - start, total) * scale
+            # 本次 Query 对齐历史末尾，位置 i 可读到 i 自己和之前的所有有效 Key。
+            # 取当前计算块的位置序列, S = total - length, current -> [S, S + 1, S + 2, ..., S + end - 1]
+            current = positions[total - length + start:total - length + end]
+            # current[:, None] 是把 current 排成一列 [[S], [S + 1], ..., [S + end - 1]]
+            # positions <= current[:, None] 会执行右对齐再产生因果mask矩阵,然后执行 [None, None, :, :] 把形状变为 (1, 1, end - start, total)
+            # 传入的mask形状为 (B, total), 然后变为 (B, 1, 1, total) 后和上面与操作，去除padding
+            # 最终 allowed 形状为 (B, 1, end - start, total)
+            allowed = (positions <= current[:, None])[None, None, :, :] & mask[:, None, None, :]
+            # 屏蔽位置分数取最小
+            scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
+            # softmax 归一化得到注意力权重。屏蔽位置经 softmax 后不严格为 0，需要再置零一次，最后转回 latent 的 dtype。
+            weights = scores.softmax(-1).masked_fill(~allowed, 0).to(latent.dtype)
+            # 把头和 Query 位置合并成一维后对潜向量加权求和，再拆回 (B, heads, end - start, rank) 的上下文。
+            # weights.flatten(1, 2) 后形状是 (B, heads * (end - start), total)
+            # V矩阵=V W_v。这里先聚合潜向量，再投影一次：Σ_j a_j(W_V c_j) = W_V (Σ_j a_j c_j) 。这就省掉了为每个历史 token 单独重建 Value 的计算。
+            context = (weights.flatten(1, 2) @ latent).reshape(batch, self.heads, end - start, self.rank)
+            # 右乘 W_Vᵀ 把低秩上下文映射回每个头的 dim 维输出。
+            outputs.append(context @ value_weight.transpose(-1, -2))
+        # 各分块的输出沿 Query 维度拼接，还原 (B, heads, length, dim)。
+        return torch.cat(outputs, dim=-2)
+
     def forward(self, x, attention_mask, cache):
         batch, length, width = x.shape
-        # 同样，先 (B, T, heads, dim + shared_dim) → (B, heads, T, dim + shared_dim) ，方便后面每头单独计算
+        # 同样，先 (B, total, heads, dim + shared_dim) → (B, heads, total, dim + shared_dim) ，方便后面每头单独计算
         q = self.q(x).reshape(batch, length, self.heads, -1).transpose(1, 2)
         # W_down·x 切成潜向量和共享 Key。c=RMSNorm(潜向量)，s 是所有头共用且不做位置旋转的 Key。
         latent, shared = self.down(x).split((self.rank, self.shared_dim), dim=-1)
         # RMS 的平方和用 FP32 计算，缓存按投影的 dtype 存放。添加的单头维度供所有头共享。
         latent = self.norm(latent.float()).to(latent.dtype).unsqueeze(1)
         shared = shared.unsqueeze(1)
-        # 此时 latent 形状 (B, 1, T, rank), shared 形状 (B, 1, T, shared_dim)
+        # 此时 latent 形状 (B, 1, total, rank), shared 形状 (B, 1, total, shared_dim)
         # rank默认值 2*dim, shared_dim默认值 dim/2
         if cache is not None:
-            # 在展开多头 Key 和 Value 之前追加缓存。两份张量的形状都是 [B,1,历史长度,压缩维度]。
-            # MLA主要优化在这里：
-            # - 普通注意力头要缓存 token数*2*dim*heads
-            # - MLA 只需要 token数*(rank+shared_dim)，这里的默认配置是 token数*(2.5*dim)
+            # 每个位置缓存一份潜向量和共享 Key，共 rank + shared_dim 个元素。
             latent, shared = cache.update(latent, shared, self.layer_idx)
         total = latent.shape[2]
-        # 各头分别从同一个 c 恢复 (k_h, v_h)。完整 Key 为 [k_h; s]，Value 为 v_h。然后 (B, T, heads, 2*dim) → (B, heads, T, 2*dim)
-        # 这里取2*dim是为了后面拆成K和V矩阵
-        kv = self.up(latent.squeeze(1)).reshape(batch, total, self.heads, 2 * self.dim).transpose(1, 2)
-        key, value = kv.chunk(2, dim=-1)
-        # 每个Key都拼一个共享分量 (B, heads, Tk, dim) -> (B, heads, Tk, dim + shared_dim)
-        key = torch.cat((key, shared.expand(-1, self.heads, -1, -1)), dim=-1)
-        # 查询 t 可以读到包含自身的位置 past+t。这样整段训练、单 token 解码和多 token 续写共用一个掩码。
-        # total是所有的token数，positions -> [0, 1, 2, ..., total - 1]
-        # positions[None, :] 是把 positions 排成一行 [[0, 1, 2, ..., total - 1]]
-        # positions[-length:, None] 是把 positions 的最后 length 个排成一列 [[total - length], [total - length + 1], ..., [total - 1]]
-        positions = torch.arange(total, device=x.device)
-        # 行向量与列向量广播比较得到 (B, Tq, Tk) 的因果掩码，再与 PAD 掩码相与。True 表示该查询可以读到该 Key。
-        # 有点像是构建下三角矩阵, (positions[None, :] <= positions[-length:, None]) 结果的形状是 (length, total)
-        # attention_mask[:, None, :] 等价于 attention_mask.unsqueeze(1) 。(B, total) -> (B, 1, total)
-        # 最后的操作右对齐广播后 allowed 的形状为 (B, length, total)
-        allowed = (positions[None, :] <= positions[-length:, None]) & attention_mask[:, None, :]
-        # 分数为 q_t·[k_j; s_j]/√(d+shared_dim)，每个头按可见位置做 softmax 后对 v_j 加权求和。
-        # q @ key.transpose(-2, -1) 计算后的形状为 (B, heads, Tq, Tk) , 注意上面key拼接了cache，所以Tk包含之前的token
-        # q.shape[-1]**-0.5 相当于 1 / √(d+shared_dim)
-        scores = (q @ key.transpose(-2, -1)).float() * q.shape[-1]**-0.5
-        allowed = allowed[:, None, :, :]
-        scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
-        # 左侧全为 PAD 的查询没有可见 Key，把这一行的权重置零，避免全负无穷的 softmax 产生 NaN。
-        weights = scores.softmax(-1).masked_fill(~allowed, 0).to(value.dtype)
+        # total 是到目前为止所有的token数，length 是本次token数
+        if total == length:
+            heads = self._prefill(q, latent, shared, attention_mask)
+        else:
+            heads = self._read_latent(q, latent, shared, attention_mask)
         # 还原成输入的形状
-        heads = (weights @ value).transpose(1, 2).reshape(batch, length, width)
+        heads = heads.transpose(1, 2).reshape(batch, length, width)
         # 最终输出还是要乘上掩码把 PAD 位置的输出置零，避免污染后续层的统计量。
         return self.out(heads) * attention_mask[:, -length:, None]
 
@@ -757,10 +823,13 @@ def generate(args):
     # 若生成配置启用了 Top-k，会先限制候选集合。Top-p 再按剩余概率从高到低保留
     # 累计达到 top_p 的最短前缀，重新归一化后随机抽一个 token，遇 EOS 或用完新增长度时结束。
     sampling_args = {"temperature": sampling.temperature, "top_p": sampling.top_p} if sampling.do_sample else {}
-    result = model.generate(
-        input_ids=inputs, attention_mask=torch.ones_like(inputs), max_new_tokens=args.max_new_tokens,
-        do_sample=sampling.do_sample, use_cache=sampling.use_cache, **sampling_args,
-    )
+    # AMP 训练导出的权重通常为 FP32。支持 BF16 的 GPU 可用 AMP 让 MLA prefill 调用融合 SDPA。
+    bf16 = model.device.type == "cuda" and model.dtype == torch.float32 and torch.cuda.is_bf16_supported()
+    with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16, enabled=bf16):
+        result = model.generate(
+            input_ids=inputs, attention_mask=torch.ones_like(inputs), max_new_tokens=args.max_new_tokens,
+            do_sample=sampling.do_sample, use_cache=sampling.use_cache, **sampling_args,
+        )
     # 4. 解码器模型返回 [提示的 P 个 ID | 新生成的 ID]。取第 0 条的 P 之后部分，
     # 解码时略过 EOS 等特殊 token，终端就只显示本次生成的文本。
     print(tokenizer.decode(result[0, len(ids):], skip_special_tokens=True))
