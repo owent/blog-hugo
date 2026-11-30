@@ -36,12 +36,26 @@ from torch import nn
 from torch.nn import functional as F
 from datasets import load_dataset
 from transformers import (
-    AutoConfig, AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq, DynamicCache,
-    GenerationConfig, GenerationMixin, PreTrainedConfig, PreTrainedModel, Trainer, TrainingArguments, set_seed,
+    AutoConfig,
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    DataCollatorForSeq2Seq,
+    DynamicCache,
+    GenerationConfig,
+    GenerationMixin,
+    PreTrainedConfig,
+    PreTrainedModel,
+    Trainer,
+    TrainingArguments,
+    set_seed,
 )
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast
 from transformers.models.llama.modeling_llama import LlamaMLP
-from transformers.models.mixtral.modeling_mixtral import MixtralExperts, MixtralTopKRouter, load_balancing_loss_func
+from transformers.models.mixtral.modeling_mixtral import (
+    MixtralExperts,
+    MixtralTopKRouter,
+    load_balancing_loss_func,
+)
 from transformers.trainer_utils import get_last_checkpoint
 
 
@@ -120,27 +134,55 @@ class LLMTrainConfigureAll:
 
 LLM_TRAIN_SETTINGS = LLMTrainConfigureAll(
     param=ModelSettings(
-        hidden_size=768, num_hidden_layers=8, num_attention_heads=8,
+        hidden_size=768,
+        num_hidden_layers=8,
+        num_attention_heads=8,
         # 指定 intermediate_size 可直接设定 FFN 宽度。None 时把实际 H 乘以系数，再向上对齐。
-        intermediate_size=None, ffn_multiplier=math.pi, ffn_multiple_of=64,
-        rms_norm_eps=1e-6, max_position_embeddings=32768, tie_word_embeddings=True,
-        use_moe=True, moe_num_experts=8, moe_num_experts_per_tok=2, router_aux_loss_coef=5e-4,
+        intermediate_size=None,
+        ffn_multiplier=math.pi,
+        ffn_multiple_of=64,
+        rms_norm_eps=1e-6,
+        max_position_embeddings=32768,
+        tie_word_embeddings=True,
+        use_moe=True,
+        moe_num_experts=8,
+        moe_num_experts_per_tok=2,
+        router_aux_loss_coef=5e-4,
         # KDA论文中的Decoder Block 按此顺序重复。默认每四层包含三层 KDA 和一层全局 MLA。
         layer_pattern=("kda", "kda", "kda", "mla"),
-        kda_conv_kernel_size=4, kda_qk_eps=1e-6,
-        kda_rate_range=(1.0, 16.0), kda_dt_range=(1e-3, 1e-1),  # 衰减率 A 均匀取样，dt 在对数尺度取样
-        mla_kv_rank=None, mla_shared_dim=None,  # None 时分别取 2·head_dim 和 ⌊head_dim/2⌋
+        kda_conv_kernel_size=4,
+        kda_qk_eps=1e-6,
+        kda_rate_range=(1.0, 16.0),
+        kda_dt_range=(1e-3, 1e-1),  # 衰减率 A 均匀取样，dt 在对数尺度取样
+        mla_kv_rank=None,
+        mla_shared_dim=None,  # None 时分别取 2·head_dim 和 ⌊head_dim/2⌋
     ),
     train=TrainSettings(
-        seed=42, epochs=2, batch_size=1, accumulation_steps=8, learning_rate=2e-5,
-        lr_scheduler_type="cosine_with_min_lr", lr_scheduler_kwargs={"min_lr_rate": 0.1},
-        weight_decay=0.01, grad_clip=1.0, bf16=None,  # None 时在支持 BF16 的 CUDA 设备上启用
-        logging_steps=10, report_to="none",
+        seed=42,
+        epochs=2,
+        batch_size=1,
+        accumulation_steps=8,
+        learning_rate=2e-5,
+        lr_scheduler_type="cosine_with_min_lr",
+        lr_scheduler_kwargs={"min_lr_rate": 0.1},
+        weight_decay=0.01,
+        grad_clip=1.0,
+        bf16=None,  # None 时在支持 BF16 的 CUDA 设备上启用
+        logging_steps=10,
+        report_to="none",
     ),
-    loader=LoaderSettings(tokenizer_path="dataset/minimind-tokenizer", data_item_max_length=2048),
-    save=SaveSettings(dir="out", step_interval=125, total_limit=2),  # 间隔按优化器更新步数计
+    loader=LoaderSettings(
+        tokenizer_path="dataset/minimind-tokenizer", data_item_max_length=2048
+    ),
+    save=SaveSettings(
+        dir="out", step_interval=125, total_limit=2
+    ),  # 间隔按优化器更新步数计
     generate=GenerateSettings(
-        max_new_tokens=128, do_sample=True, temperature=0.85, top_p=0.85, use_cache=True,
+        max_new_tokens=128,
+        do_sample=True,
+        temperature=0.85,
+        top_p=0.85,
+        use_cache=True,
         device=None,  # None 时优先 CUDA，其次 CPU，也可指定 "cpu" 或 "cuda:0"
     ),
 )
@@ -181,8 +223,14 @@ class HybridConfig(PreTrainedConfig):
 
     def __post_init__(self, **kwargs):
         # 早期的混合模型借用 Mixtral 配置类；这些旧字段从未参与手写层的计算。
-        for name in ("num_key_value_heads", "rope_parameters", "head_dim", "sliding_window",
-                     "attention_dropout", "router_jitter_noise"):
+        for name in (
+            "num_key_value_heads",
+            "rope_parameters",
+            "head_dim",
+            "sliding_window",
+            "attention_dropout",
+            "router_jitter_noise",
+        ):
             kwargs.pop(name, None)
         # 旧训练检查点会把收集路由分数的临时开关写入配置。现在由本次前向的标签或显式请求决定。
         kwargs.pop("output_router_logits", None)
@@ -190,20 +238,29 @@ class HybridConfig(PreTrainedConfig):
             names = {"kda": "linear_attention", "mla": "full_attention"}
             layers = LLM_TRAIN_SETTINGS.param.layer_pattern
             if "mla" not in layers or any(kind not in names for kind in layers):
-                raise ValueError("layer_pattern 可包含 kda 和 mla，缓存需要至少一层 mla 记录历史长度")
+                raise ValueError(
+                    "layer_pattern 可包含 kda 和 mla，缓存需要至少一层 mla 记录历史长度"
+                )
             pattern = [names[kind] for kind in layers]
             if self.num_hidden_layers % len(pattern):
                 raise ValueError("层数必须是混合注意力周期的整数倍")
             # layer_pattern 里配置的是比例，实际仍然按 num_hidden_layers 配置的层数
             self.layer_types = pattern * (self.num_hidden_layers // len(pattern))
-        if self.num_attention_heads <= 0 or self.hidden_size <= 0 or self.hidden_size % self.num_attention_heads:
+        if (
+            self.num_attention_heads <= 0
+            or self.hidden_size <= 0
+            or self.hidden_size % self.num_attention_heads
+        ):
             raise ValueError("hidden_size 必须能均分给正数个注意力头")
         head_dim = self.hidden_size // self.num_attention_heads
         if self.mla_kv_rank is None:
             self.mla_kv_rank = 2 * head_dim
         if self.mla_shared_dim is None:
             self.mla_shared_dim = head_dim // 2
-        if min(self.kda_conv_kernel_size, self.mla_kv_rank, self.mla_shared_dim) < 1 or self.kda_qk_eps <= 0:
+        if (
+            min(self.kda_conv_kernel_size, self.mla_kv_rank, self.mla_shared_dim) < 1
+            or self.kda_qk_eps <= 0
+        ):
             raise ValueError("KDA 卷积宽度、Q/K 归一化 ε 和 MLA 维度必须为正数")
         for bounds in (self.kda_rate_range, self.kda_dt_range):
             if len(bounds) != 2 or not 0 < bounds[0] <= bounds[1]:
@@ -227,12 +284,23 @@ class KimiLinearDeltaAttention(nn.Module):
         self.layer_idx = layer_idx
         self.qkv = nn.Linear(width, 3 * width, bias=False)
         # 每个 Q/K/V 通道独立卷积。宽度为 K 的窗口包含当前输入与前 K−1 个有效位置。
-        self.conv = nn.Conv1d(3 * width, 3 * width, config.kda_conv_kernel_size, groups=3 * width, bias=False)
+        self.conv = nn.Conv1d(
+            3 * width,
+            3 * width,
+            config.kda_conv_kernel_size,
+            groups=3 * width,
+            bias=False,
+        )
         self.qk_eps = config.kda_qk_eps
-        self.forget = nn.Sequential(nn.Linear(width, self.dim, bias=False), nn.Linear(self.dim, width))
+        self.forget = nn.Sequential(
+            nn.Linear(width, self.dim, bias=False), nn.Linear(self.dim, width)
+        )
         self.log_rate = nn.Parameter(torch.zeros(self.heads, 1))
         self.write = nn.Linear(width, self.heads, bias=False)
-        self.gate = nn.Sequential(nn.Linear(width, self.dim, bias=False), nn.Linear(self.dim, width, bias=False))
+        self.gate = nn.Sequential(
+            nn.Linear(width, self.dim, bias=False),
+            nn.Linear(self.dim, width, bias=False),
+        )
         self.norm = nn.RMSNorm(self.dim, eps=config.rms_norm_eps)
         self.out = nn.Linear(width, width, bias=False)
 
@@ -243,7 +311,9 @@ class KimiLinearDeltaAttention(nn.Module):
         if length == 1:
             sequence = torch.cat((history, qkv.transpose(1, 2)), dim=-1)
             filtered = (sequence[..., -kernel_size:] * kernel).sum(-1).unsqueeze(1)
-            next_history = torch.where(valid[:, None, :], sequence[..., -history_size:], history)
+            next_history = torch.where(
+                valid[:, None, :], sequence[..., -history_size:], history
+            )
             return filtered.masked_fill(~valid.unsqueeze(-1), 0), next_history
 
         # 有 PAD 时将有效 token 放在前面，卷积按有效位置前进，历史也只随有效 token 更新。
@@ -251,18 +321,26 @@ class KimiLinearDeltaAttention(nn.Module):
         if not all_valid:
             consumed = valid.long().cumsum(dim=-1)
             positions = torch.arange(length, device=qkv.device)
-            packed_index = torch.where(valid, consumed - 1, consumed[:, -1:] + positions - consumed)
-            packed = torch.empty_like(qkv).scatter(1, packed_index.unsqueeze(-1).expand_as(qkv), qkv)
+            packed_index = torch.where(
+                valid, consumed - 1, consumed[:, -1:] + positions - consumed
+            )
+            packed = torch.empty_like(qkv).scatter(
+                1, packed_index.unsqueeze(-1).expand_as(qkv), qkv
+            )
         sequence = torch.cat((history.transpose(1, 2), packed), dim=1)
 
         # z[i,c] = Σ_r sequence[i+offset+r,c] · kernel[c,r]。每次只读取一个偏移的切片。
         # K=1 时跳过缓存用的占位槽。低精度乘积在 FP32 中相加。
         offset = history_size + 1 - kernel_size
-        accum_dtype = torch.float32 if qkv.dtype in (torch.float16, torch.bfloat16) else qkv.dtype
-        filtered = (sequence[:, offset:offset + length] * kernel[:, 0]).to(accum_dtype)
+        accum_dtype = (
+            torch.float32 if qkv.dtype in (torch.float16, torch.bfloat16) else qkv.dtype
+        )
+        filtered = (sequence[:, offset : offset + length] * kernel[:, 0]).to(
+            accum_dtype
+        )
         for tap in range(1, kernel_size):
             start = offset + tap
-            filtered.add_(sequence[:, start:start + length] * kernel[:, tap])
+            filtered.add_(sequence[:, start : start + length] * kernel[:, tap])
         # 沿用当前设备和 autocast 对 sum 的输出 dtype，CPU BF16 等配置仍在归约后舍入一次。
         filtered = filtered.to(kernel[:0].sum().dtype)
         if all_valid:
@@ -270,7 +348,9 @@ class KimiLinearDeltaAttention(nn.Module):
             return filtered, sequence[:, -history_size:].transpose(1, 2).clone()
 
         batch_index = torch.arange(batch, device=qkv.device)[:, None]
-        filtered = filtered[batch_index, (consumed - 1).clamp_min(0)].masked_fill(~valid.unsqueeze(-1), 0)
+        filtered = filtered[batch_index, (consumed - 1).clamp_min(0)].masked_fill(
+            ~valid.unsqueeze(-1), 0
+        )
         tail = consumed[:, -1:] + torch.arange(history_size, device=qkv.device)
         return filtered, sequence[batch_index, tail].transpose(1, 2)
 
@@ -282,7 +362,11 @@ class KimiLinearDeltaAttention(nn.Module):
         # p_{j→i} = exp(Σ_{j<u≤i} log α_u)，对角线为 1，未来位置 j > i 置零。
         # 直接累加所需区间，避免两个很小的累计保留率相除。
         log_between = log_decay.unsqueeze(-2).masked_fill(~earlier.unsqueeze(-1), 0)
-        between = log_between.cumsum(dim=-3).masked_fill(earlier.T.unsqueeze(-1), -torch.inf).exp()
+        between = (
+            log_between.cumsum(dim=-3)
+            .masked_fill(earlier.T.unsqueeze(-1), -torch.inf)
+            .exp()
+        )
         decayed_keys = between * k.unsqueeze(-3)
         # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)，query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。
         key_key, query_key = (decayed_keys @ torch.stack((k, q), dim=-1)).unbind(-1)
@@ -300,7 +384,9 @@ class KimiLinearDeltaAttention(nn.Module):
             return q @ updated, updated
 
         # 布局为 [B,H,N,C,d]，N=count 是组内块数，取 2 的幂。每块有独立的 C×C 三角系统。
-        q, k, v, log_decay, beta = (t.unflatten(-2, (count, -1)) for t in (q, k, v, log_decay, beta))
+        q, k, v, log_decay, beta = (
+            t.unflatten(-2, (count, -1)) for t in (q, k, v, log_decay, beta)
+        )
         gamma, key_key, query_key, end_keys = self._chunk_coefficients(q, k, log_decay)
         end_keys_t = end_keys.transpose(-1, -2)  # 第 j 列是 p_{j→C} ⊙ k_j。
         # 式 (6)。M = (I + H_γ)⁻¹ B，H_γ[i,j] = β_i · key_key[i,j]（j < i），B = diag(β)。
@@ -308,7 +394,9 @@ class KimiLinearDeltaAttention(nn.Module):
 
         def apply_m(x):
             # 解 (I + H_γ) Y = B X 即得 M X。unitriangular=True 将对角线按 1 读取，对应公式中的 I。
-            return torch.linalg.solve_triangular(h_gamma, beta * x, upper=False, unitriangular=True)
+            return torch.linalg.solve_triangular(
+                h_gamma, beta * x, upper=False, unitriangular=True
+            )
 
         initial = state.unsqueeze(-3)
         if count == 1:
@@ -316,10 +404,14 @@ class KimiLinearDeltaAttention(nn.Module):
             # 右端第 i 行是 β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]，解 E 的每行是 e_iᵀ。
             error = apply_m(v - (gamma * k) @ initial)
             # 式 (8)。S_out = diag(p_{0→C}) S_in + Σ_j (p_{j→C} ⊙ k_j) e_jᵀ。
-            next_state = (gamma[..., -1, :, None] * initial + end_keys_t @ error).squeeze(-3)
+            next_state = (
+                gamma[..., -1, :, None] * initial + end_keys_t @ error
+            ).squeeze(-3)
         else:
             # 式 (7)。一次批量求解得到 U = M V 和 W = M (Γ_pre ⊙ K)。
-            u, w = apply_m(torch.cat((v, gamma * k), dim=-1)).split((v.shape[-1], k.shape[-1]), dim=-1)
+            u, w = apply_m(torch.cat((v, gamma * k), dim=-1)).split(
+                (v.shape[-1], k.shape[-1]), dim=-1
+            )
             # 将 E = U - W S_in 代入式 (8)，得到式 (2)–(3) 的 S_out = P S_in + H。
             # transition 为 P，update 为 H。先求所有块首状态，再并行计算整组的 E 和 O。
             transition = torch.diag_embed(gamma[..., -1, :]) - end_keys_t @ w
@@ -366,23 +458,34 @@ class KimiLinearDeltaAttention(nn.Module):
         valid = attention_mask[:, -length:]
         all_valid = length > 1 and bool(valid.all())
         history = cache.get_conv_state(self.layer_idx) if cache is not None else None
+        # state对应论文里的 S 状态
         state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
-        tile_size = self._groups_per_prefill_tile * self._chunks_per_group * self._chunk_size
+        tile_size = (
+            self._groups_per_prefill_tile * self._chunks_per_group * self._chunk_size
+        )
         if length <= tile_size or torch.is_grad_enabled():
-            output, history, state = self._forward_tile(x, valid, history, state, all_valid)
+            output, history, state = self._forward_tile(
+                x, valid, history, state, all_valid
+            )
         else:
             # 推理时按段投影并卷积，每段覆盖整数个递推组。只保留输出、下一段所需的卷积历史和递推状态。
             for start in range(0, length, tile_size):
                 end = min(start + tile_size, length)
                 tile, history, state = self._forward_tile(
-                    x[:, start:end], valid[:, start:end], history, state, all_valid,
+                    x[:, start:end],
+                    valid[:, start:end],
+                    history,
+                    state,
+                    all_valid,
                 )
                 if start == 0:
                     output = tile.new_empty(x.shape)
                 output[:, start:end] = tile
 
         if cache is not None:
-            cache.update_conv_state(history, self.layer_idx, conv_kernel_size=history.shape[-1])
+            cache.update_conv_state(
+                history, self.layer_idx, conv_kernel_size=history.shape[-1]
+            )
             cache.update_recurrent_state(state, self.layer_idx)
         return output
 
@@ -392,19 +495,32 @@ class KimiLinearDeltaAttention(nn.Module):
         # 每个头一个写入强度 β，每个 Key 分量一个保留率 α。沿 Value 维广播 α 即可逐行衰减 S。
         # log α_t = -exp(log_rate) · softplus(forget(x_t))，β_t = sigmoid(write(x_t))。
         shape = (batch, length, self.heads, self.dim)
-        log_decay = -F.softplus(self.forget(x).reshape(shape).float()) * self.log_rate.float().exp()
+        log_decay = (
+            -F.softplus(self.forget(x).reshape(shape).float())
+            * self.log_rate.float().exp()
+        )
         beta = self.write(x).float().sigmoid().unsqueeze(-1)
         if history is None:
             # 通常只存下次还会用到的 K−1 项。K=1 时保留一个槽位供 DynamicCache 标记状态已初始化。
-            history = qkv.new_zeros(batch, 3 * width, max(1, self.conv.kernel_size[0] - 1))
+            history = qkv.new_zeros(
+                batch, 3 * width, max(1, self.conv.kernel_size[0] - 1)
+            )
         if state is None:
-            state = x.new_zeros(batch, self.heads, self.dim, self.dim, dtype=torch.float32)
+            state = x.new_zeros(
+                batch, self.heads, self.dim, self.dim, dtype=torch.float32
+            )
 
         filtered, history = self._short_convolution(qkv, valid, history, all_valid)
-        qkv_by_head = F.silu(filtered.float()).reshape(batch, length, 3, self.heads, self.dim)
+        qkv_by_head = F.silu(filtered.float()).reshape(
+            batch, length, 3, self.heads, self.dim
+        )
         q, k, v = qkv_by_head.permute(2, 0, 3, 1, 4).unbind(0)
         # 每个头用 z / √(Σ z² + ε) 归一化 Q、K，再给 Query 乘 1/√d。
-        q = q * torch.rsqrt(q.square().sum(-1, keepdim=True) + self.qk_eps) * self.dim**-0.5
+        q = (
+            q
+            * torch.rsqrt(q.square().sum(-1, keepdim=True) + self.qk_eps)
+            * self.dim**-0.5
+        )
         k = k * torch.rsqrt(k.square().sum(-1, keepdim=True) + self.qk_eps)
         # PAD 取 log α_t = 0、β_t = 0，因此 D_t = S_{t-1}、e_t = 0。
         pad = ~valid[:, None, :, None]
@@ -418,7 +534,9 @@ class KimiLinearDeltaAttention(nn.Module):
             chunk_size = self._chunk_size
             while start < length:
                 # 树形合并每次取 2 的幂个完整块，最后不足 C 个 token 时单独作为一块。
-                full_chunks = min(self._chunks_per_group, (length - start) // chunk_size)
+                full_chunks = min(
+                    self._chunks_per_group, (length - start) // chunk_size
+                )
                 count = 1 << (max(1, full_chunks).bit_length() - 1)
                 end = min(start + count * chunk_size, length)
                 group = (t[..., start:end, :] for t in (q, k, v, log_decay, beta))
@@ -457,7 +575,11 @@ class MultiHeadLatentAttention(nn.Module):
         # prefill时 total == length
         batch, _, length, _ = q.shape
         # 每头从潜向量投影出 [K_h; V_h]，再将共享分量拼到 K_h 的末尾。
-        kv = self.up(latent.squeeze(1)).reshape(batch, length, self.heads, 2 * self.dim).transpose(1, 2)
+        kv = (
+            self.up(latent.squeeze(1))
+            .reshape(batch, length, self.heads, 2 * self.dim)
+            .transpose(1, 2)
+        )
         # 计算时升维回来，然后分割成K和V矩阵。最终形状都是 (B, heads, total, dim)
         key, value = kv.chunk(2, dim=-1)
         key = torch.cat((key, shared.expand(-1, self.heads, -1, -1)), dim=-1)
@@ -466,11 +588,15 @@ class MultiHeadLatentAttention(nn.Module):
         if mask.all():
             # scaled_dot_product_attention 是PyTorch标准注意力的封装，在条件允许时，会使用FlashAttention计算。
             # 最后取回每头的dim维即可,最终返回形状 (B, heads, total, dim)
-            return F.scaled_dot_product_attention(q, key, value, is_causal=True)[..., :self.dim]
+            return F.scaled_dot_product_attention(q, key, value, is_causal=True)[
+                ..., : self.dim
+            ]
 
         # NoPE 的因果约束只依赖位置先后。移除 PAD 后保留有效 token 的顺序，仍可使用因果 SDPA。
         outputs = []
-        for q_row, k_row, v_row, valid in zip(q.split(1), key.split(1), value.split(1), mask, strict=True):
+        for q_row, k_row, v_row, valid in zip(
+            q.split(1), key.split(1), value.split(1), mask, strict=True
+        ):
             # bool类型的掩码转换成True值下标，以便下面子集筛选
             indices = valid.nonzero(as_tuple=True)[0]
             # scaled_dot_product_attention 是PyTorch标准注意力的封装，在条件允许时，会使用FlashAttention计算。
@@ -480,9 +606,13 @@ class MultiHeadLatentAttention(nn.Module):
                 k_row.index_select(-2, indices),
                 v_row.index_select(-2, indices),
                 is_causal=True,
-            )[..., :self.dim]
+            )[..., : self.dim]
             # active的形状是 (1, heads, total, dim), 先用和active相同的设备创建全零张量。然后按索引copy active的值
-            outputs.append(active.new_zeros((1, self.heads, length, self.dim)).index_copy(-2, indices, active))
+            outputs.append(
+                active.new_zeros((1, self.heads, length, self.dim)).index_copy(
+                    -2, indices, active
+                )
+            )
 
         # 最终把多组 (1, heads, total, dim) 合并回 (B, heads, total, dim)
         return torch.cat(outputs, dim=0)
@@ -494,15 +624,17 @@ class MultiHeadLatentAttention(nn.Module):
         total = latent.shape[-2]
         # up 的每个头依次存 W_K、W_V。qᵀ(W_K c) = (qᵀW_K)c。
         # 这里拆开方便后面各自计算时通过结合律优化显存消耗
-        key_weight, value_weight = self.up.weight.reshape(self.heads, 2, self.dim, self.rank).unbind(dim=1)
+        key_weight, value_weight = self.up.weight.reshape(
+            self.heads, 2, self.dim, self.rank
+        ).unbind(dim=1)
         # local_q 形状 (B, heads, length, dim), shared_q 形状 (B, heads, length, shared_dim)
         local_q, shared_q = q.split((self.dim, self.shared_dim), dim=-1)
         # latent_q 形状 (B, heads, length, rank)
         latent_q = local_q @ key_weight
         # 将头和 Query 位置合在同一维，多个头直接读同一份潜向量，保留原缩放 1/√(dim+shared_dim)。
-        latent = latent.squeeze(1) # 形状变为 (B, total, rank)
-        shared = shared.squeeze(1) # 形状变为 (B, total, shared_dim)
-        scale = q.shape[-1]**-0.5  # 这个操作就是对最后一维做 1/√(dim+shared_dim)
+        latent = latent.squeeze(1)  # 形状变为 (B, total, rank)
+        shared = shared.squeeze(1)  # 形状变为 (B, total, shared_dim)
+        scale = q.shape[-1] ** -0.5  # 这个操作就是对最后一维做 1/√(dim+shared_dim)
 
         # total是所有的token数，positions -> [0, 1, 2, ..., total - 1]
         positions = torch.arange(total, device=q.device)
@@ -511,19 +643,27 @@ class MultiHeadLatentAttention(nn.Module):
         # 按 _decode_query_block 分块并行计算
         for start in range(0, length, self._decode_query_block):
             end = min(length, start + self._decode_query_block)
-            q_latent = latent_q[:, :, start:end].flatten(1, 2) # 把 head 和 length(end-start) 维度合并，以方便后面计算
-            q_shared = shared_q[:, :, start:end].flatten(1, 2) # 把 head 和 length(end-start) 维度合并，以方便后面计算
+            q_latent = latent_q[:, :, start:end].flatten(
+                1, 2
+            )  # 把 head 和 length(end-start) 维度合并，以方便后面计算
+            q_shared = shared_q[:, :, start:end].flatten(
+                1, 2
+            )  # 把 head 和 length(end-start) 维度合并，以方便后面计算
             # MLA中的 Q @ 低秩K + Q @ 共享K。
-            scores = (q_latent @ latent.transpose(-1, -2)).float() + (q_shared @ shared.transpose(-1, -2)).float()
+            scores = (q_latent @ latent.transpose(-1, -2)).float() + (
+                q_shared @ shared.transpose(-1, -2)
+            ).float()
             scores = scores.reshape(batch, self.heads, end - start, total) * scale
             # 本次 Query 对齐历史末尾，位置 i 可读到 i 自己和之前的所有有效 Key。
             # 取当前计算块的位置序列, S = total - length, current -> [S, S + 1, S + 2, ..., S + end - 1]
-            current = positions[total - length + start:total - length + end]
+            current = positions[total - length + start : total - length + end]
             # current[:, None] 是把 current 排成一列 [[S], [S + 1], ..., [S + end - 1]]
             # positions <= current[:, None] 会执行右对齐再产生因果mask矩阵,然后执行 [None, None, :, :] 把形状变为 (1, 1, end - start, total)
             # 传入的mask形状为 (B, total), 然后变为 (B, 1, 1, total) 后和上面与操作，去除padding
             # 最终 allowed 形状为 (B, 1, end - start, total)
-            allowed = (positions <= current[:, None])[None, None, :, :] & mask[:, None, None, :]
+            allowed = (positions <= current[:, None])[None, None, :, :] & mask[
+                :, None, None, :
+            ]
             # 屏蔽位置分数取最小
             scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
             # softmax 归一化得到注意力权重。屏蔽位置经 softmax 后不严格为 0，需要再置零一次，最后转回 latent 的 dtype。
@@ -531,7 +671,9 @@ class MultiHeadLatentAttention(nn.Module):
             # 把头和 Query 位置合并成一维后对潜向量加权求和，再拆回 (B, heads, end - start, rank) 的上下文。
             # weights.flatten(1, 2) 后形状是 (B, heads * (end - start), total)
             # V矩阵=V W_v。这里先聚合潜向量，再投影一次：Σ_j a_j(W_V c_j) = W_V (Σ_j a_j c_j) 。这就省掉了为每个历史 token 单独重建 Value 的计算。
-            context = (weights.flatten(1, 2) @ latent).reshape(batch, self.heads, end - start, self.rank)
+            context = (weights.flatten(1, 2) @ latent).reshape(
+                batch, self.heads, end - start, self.rank
+            )
             # 右乘 W_Vᵀ 把低秩上下文映射回每个头的 dim 维输出。
             outputs.append(context @ value_weight.transpose(-1, -2))
         # 各分块的输出沿 Query 维度拼接，还原 (B, heads, length, dim)。
@@ -566,7 +708,10 @@ class MultiHeadLatentAttention(nn.Module):
 class HybridBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        attention = {"linear_attention": KimiLinearDeltaAttention, "full_attention": MultiHeadLatentAttention}
+        attention = {
+            "linear_attention": KimiLinearDeltaAttention,
+            "full_attention": MultiHeadLatentAttention,
+        }
         self.attention = attention[config.layer_types[layer_idx]](config, layer_idx)
         self.attn_norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.ffn_norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -600,9 +745,13 @@ class HybridForCausalLM(PreTrainedModel, GenerationMixin):
         if config.tie_word_embeddings:
             # 词表投影与输入嵌入共享同一参数。保存一份即可，Trainer 续训时会重新绑定。
             self._keys_to_ignore_on_save = ["lm_head.weight"]
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(
+            config.vocab_size, config.hidden_size, config.pad_token_id
+        )
         # 使用自定义的HybridBlock初始化层
-        self.layers = nn.ModuleList(HybridBlock(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(
+            HybridBlock(config, i) for i in range(config.num_hidden_layers)
+        )
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
@@ -622,14 +771,30 @@ class HybridForCausalLM(PreTrainedModel, GenerationMixin):
             nn.init.normal_(module.weight, std=self.config.initializer_range)
         elif isinstance(module, KimiLinearDeltaAttention):
             # 在零输入下让各通道从不同的衰减速度开始。A 均匀取样，dt 在对数尺度取样。
-            module.log_rate.copy_(torch.empty_like(module.log_rate).uniform_(*self.config.kda_rate_range).log())
+            module.log_rate.copy_(
+                torch.empty_like(module.log_rate)
+                .uniform_(*self.config.kda_rate_range)
+                .log()
+            )
             bias = module.forget[-1].bias
             lo, hi = self.config.kda_dt_range
             dt = torch.empty_like(bias).uniform_(math.log(lo), math.log(hi)).exp()
-            bias.copy_(dt + torch.log(-torch.expm1(-dt)))  # softplus 的反函数，使 softplus(bias)=dt
+            bias.copy_(
+                dt + torch.log(-torch.expm1(-dt))
+            )  # softplus 的反函数，使 softplus(bias)=dt
 
-    def forward(self, input_ids, attention_mask=None, labels=None, cache=None, use_cache=None,
-                logits_to_keep=0, num_items_in_batch=None, output_router_logits=False, **kwargs):
+    def forward(
+        self,
+        input_ids,
+        attention_mask=None,
+        labels=None,
+        cache=None,
+        use_cache=None,
+        logits_to_keep=0,
+        num_items_in_batch=None,
+        output_router_logits=False,
+        **kwargs,
+    ):
         x = self.embed_tokens(input_ids)
         if use_cache is None:
             use_cache = self.config.use_cache and not self.training and labels is None
@@ -648,27 +813,49 @@ class HybridForCausalLM(PreTrainedModel, GenerationMixin):
             x, routes = layer(x, mask, cache)
             if routes is not None and (labels is not None or output_router_logits):
                 router_logits.append(routes)
-        positions = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        positions = (
+            slice(-logits_to_keep, None)
+            if isinstance(logits_to_keep, int)
+            else logits_to_keep
+        )
         logits = self.lm_head(self.norm(x[:, positions]))
         aux = loss = None
         if router_logits:
             # M 是所有层的非 PAD 位置数。f_e=专家 e 入选 Top-k 的次数/M，p̄_e 是其平均路由概率。
             # 辅助损失 A_i=E·Σ_e(f_e·p̄_e)。路由均衡时 A_i=k，默认 E=8、k=2，乘系数 0.0005 后为 0.001。
             # load_balancing_loss_func是transformers库的内置实现
-            aux = load_balancing_loss_func(tuple(router_logits), self.config.num_local_experts,
-                                           # 同样著需要关注本次新增的length个token即可。
-                                           self.config.num_experts_per_tok, mask[:, -length:])
+            aux = load_balancing_loss_func(
+                tuple(router_logits),
+                self.config.num_local_experts,
+                # 同样著需要关注本次新增的length个token即可。
+                self.config.num_experts_per_tok,
+                mask[:, -length:],
+            )
         if labels is not None:
             # 位置 t 的 logits 预测标签 t+1。loss_function 完成移位并忽略 -100，得到交叉熵 C_i/N。
             # N 是 Trainer 传入的整个累积窗口的监督 token 数；独立调用时默认用本批的有效数 n_i。
-            loss = self.loss_function(logits, labels, self.config.vocab_size, num_items_in_batch=num_items_in_batch)
+            loss = self.loss_function(
+                logits,
+                labels,
+                self.config.vocab_size,
+                num_items_in_batch=num_items_in_batch,
+            )
             if aux is not None:
                 # 本批的总贡献为 (C_i + λ·n_i·A_i)/N。两批各有 2 和 6 个目标时，辅助损失权重为 1/4 和 3/4。
-                weight = 1 if num_items_in_batch is None else labels[:, 1:].ne(-100).sum() / num_items_in_batch
+                weight = (
+                    1
+                    if num_items_in_batch is None
+                    else labels[:, 1:].ne(-100).sum() / num_items_in_batch
+                )
                 loss = loss + self.config.router_aux_loss_coef * aux * weight
         return MoeCausalLMOutputWithPast(
-            logits=logits, loss=loss, aux_loss=aux, cache=cache,
-            router_logits=tuple(router_logits) if output_router_logits and router_logits else None,
+            logits=logits,
+            loss=loss,
+            aux_loss=aux,
+            cache=cache,
+            router_logits=(
+                tuple(router_logits) if output_router_logits and router_logits else None
+            ),
         )
 
 
@@ -686,7 +873,10 @@ def new_model(tokenizer, width=None, dense=None):
     if ffn_width is None:
         if param.ffn_multiplier <= 0 or param.ffn_multiple_of <= 0:
             raise ValueError("自动计算 FFN 宽度时，倍率与对齐倍数必须为正数")
-        ffn_width = math.ceil(width * param.ffn_multiplier / param.ffn_multiple_of) * param.ffn_multiple_of
+        ffn_width = (
+            math.ceil(width * param.ffn_multiplier / param.ffn_multiple_of)
+            * param.ffn_multiple_of
+        )
     if param.num_hidden_layers <= 0 or ffn_width <= 0:
         raise ValueError("层数与 FFN 中间宽度必须为正数")
     # 稠密层让每个 token 经过同一个前馈网络。Mixtral 每层配置 E 个前馈网络（专家），默认 E=8。
@@ -697,22 +887,33 @@ def new_model(tokenizer, width=None, dense=None):
     config = HybridConfig(
         # 词表大小 V 直接取自 tokenizer。形状为 [B,T] 的 token ID 查表后得到 [B,T,H]，
         # B 是 batch 大小，T 是当前序列长度。这些向量依次经过 num_hidden_layers 个 Decoder Block。
-        vocab_size=len(tokenizer), hidden_size=width, num_hidden_layers=param.num_hidden_layers,
+        vocab_size=len(tokenizer),
+        hidden_size=width,
+        num_hidden_layers=param.num_hidden_layers,
         # 稠密 FFN 和单个专家都使用 SwiGLU，FFN(x)=W_down(SiLU(W_gate x) ⊙ (W_up x))。
         # ⊙ 表示逐元素乘法。gate 和 up 的输出宽度按原脚本取 64·⌈πH/64⌉，默认 2432，down 再投影回 H。
-        intermediate_size=ffn_width, dense_ffn=dense, num_local_experts=param.moe_num_experts,
-        num_experts_per_tok=param.moe_num_experts_per_tok, router_aux_loss_coef=param.router_aux_loss_coef,
+        intermediate_size=ffn_width,
+        dense_ffn=dense,
+        num_local_experts=param.moe_num_experts,
+        num_experts_per_tok=param.moe_num_experts_per_tok,
+        router_aux_loss_coef=param.router_aux_loss_coef,
         # H 维隐藏向量分给 N 个头，每头 d=H/N 维。KDA 按头维护状态，MLA 从共享潜向量展开各头的 Key 和 Value。
-        num_attention_heads=param.num_attention_heads, mla_kv_rank=param.mla_kv_rank, mla_shared_dim=param.mla_shared_dim,
-        kda_conv_kernel_size=param.kda_conv_kernel_size, kda_qk_eps=param.kda_qk_eps,
-        kda_rate_range=param.kda_rate_range, kda_dt_range=param.kda_dt_range,
+        num_attention_heads=param.num_attention_heads,
+        mla_kv_rank=param.mla_kv_rank,
+        mla_shared_dim=param.mla_shared_dim,
+        kda_conv_kernel_size=param.kda_conv_kernel_size,
+        kda_qk_eps=param.kda_qk_eps,
+        kda_rate_range=param.kda_rate_range,
+        kda_dt_range=param.kda_dt_range,
         # tie_word_embeddings 让输入词表矩阵 E_tok 同时承担输出投影。最终隐藏向量 h 的词表分数为 E_tok·h。
         tie_word_embeddings=param.tie_word_embeddings,
         # 每个 Block 先做 u=x+Attention(RMSNorm(x))，再做 y=u+FFN(RMSNorm(u))，MoE 使用上面的专家加权输出。
         # RMSNorm(x)=g⊙x/√(mean(x²)+ε)，均值沿隐藏维度计算，g 可学习，ε 取 rms_norm_eps。
-        rms_norm_eps=param.rms_norm_eps, max_position_embeddings=param.max_position_embeddings,
+        rms_norm_eps=param.rms_norm_eps,
+        max_position_embeddings=param.max_position_embeddings,
         # 数据编码、模型和生成器共用起始符 BOS、结束符 EOS 和补齐符 PAD 的 ID。
-        bos_token_id=tokenizer.bos_token_id, eos_token_id=tokenizer.eos_token_id,
+        bos_token_id=tokenizer.bos_token_id,
+        eos_token_id=tokenizer.eos_token_id,
         pad_token_id=tokenizer.pad_token_id,
     )
     return HybridForCausalLM(config)
@@ -722,7 +923,9 @@ def load_model(path, *, resume=False, **kwargs):
     # 在读取权重前核对模型类型，防止训练或生成时误用其他架构的目录。
     config = AutoConfig.from_pretrained(path)
     if not isinstance(config, HybridConfig):
-        raise ValueError(f"{path} 的模型类型为 {config.model_type}，本脚本需要 {HybridConfig.model_type}")
+        raise ValueError(
+            f"{path} 的模型类型为 {config.model_type}，本脚本需要 {HybridConfig.model_type}"
+        )
     if resume:
         # train(resume_from_checkpoint=...) 会同时恢复权重与优化器，这里只按检查点的结构和精度建模。
         model = AutoModelForCausalLM.from_config(config)
@@ -748,8 +951,10 @@ def assistant_template(tokenizer):
     # 在 assistant 角色前缀之后打开区间，在其结束符和换行之后关闭。用户正文即使引用了
     # 相同的角色标记，也仍由 user 分支渲染。三个替换只调整模板边界，渲染出的对话文本保持一致。
     start = assistant + r"{{- '<|im_start|>assistant\n' }}{% generation %}"
-    return template.replace(assistant, start).replace(header, r"'<think>\n'").replace(
-        tool_branch, "{%- endgeneration %}" + tool_branch
+    return (
+        template.replace(assistant, start)
+        .replace(header, r"'<think>\n'")
+        .replace(tool_branch, "{%- endgeneration %}" + tool_branch)
     )
 
 
@@ -767,13 +972,21 @@ def encode_chat(sample, tokenizer, template, max_length):
             message["tool_calls"] = json.loads(message["tool_calls"])
     # 一次渲染并编码完整对话。input_ids 和 assistant_masks 经同一次截断后逐位置对应。
     chat = tokenizer.apply_chat_template(
-        messages, tools=tools, chat_template=template, return_dict=True,
-        return_assistant_tokens_mask=True, truncation=True, max_length=max_length,
+        messages,
+        tools=tools,
+        chat_template=template,
+        return_dict=True,
+        return_assistant_tokens_mask=True,
+        truncation=True,
+        max_length=max_length,
     )
     ids = chat["input_ids"]
     # input_ids 保留问题、角色前缀和工具返回值，让后面的回答可以关注它们。labels 在这些位置填 -100，
     # 交叉熵会忽略它们。MiniMind 模板标出的思考内容、回答、工具调用和回答结束符均保留真实 ID。
-    return ids, [t if active else -100 for t, active in zip(ids, chat["assistant_masks"], strict=True)]
+    return ids, [
+        t if active else -100
+        for t, active in zip(ids, chat["assistant_masks"], strict=True)
+    ]
 
 
 def training_data(path, stage, max_length, tokenizer):
@@ -787,10 +1000,15 @@ def training_data(path, stage, max_length, tokenizer):
         if template is None:
             # 预留首尾两个位置，手工加一次 BOS 和 EOS。这样长文截断后仍有结束符可学。
             bodies = tokenizer(
-                [s["text"] for s in samples], add_special_tokens=False,
-                truncation=True, max_length=max_length - 2,
+                [s["text"] for s in samples],
+                add_special_tokens=False,
+                truncation=True,
+                max_length=max_length - 2,
             )["input_ids"]
-            ids = [[tokenizer.bos_token_id, *body, tokenizer.eos_token_id] for body in bodies]
+            ids = [
+                [tokenizer.bos_token_id, *body, tokenizer.eos_token_id]
+                for body in bodies
+            ]
             # 例如输入 [BOS, 我, 来, EOS]（假定每个字各占一个 token），标签是 [-100, 我, 来, EOS]。
             # 模型内部把 logits 的第 t 个位置与第 t+1 个标签对齐，实际预测为 BOS→我、我→来、来→EOS。
             return {"input_ids": ids, "labels": [[-100, *seq[1:]] for seq in ids]}
@@ -816,7 +1034,9 @@ def train(args):
     # 1. 确定训练起点。--resume 读取本阶段输出目录中编号最大的 checkpoint-*。
     # 新一轮 SFT 默认从 out/pretrain 的模型权重开始，使用自己的优化器和学习率进度。
     output = Path(args.output)
-    checkpoint = get_last_checkpoint(str(output)) if args.resume and output.is_dir() else None
+    checkpoint = (
+        get_last_checkpoint(str(output)) if args.resume and output.is_dir() else None
+    )
     if args.resume and not checkpoint:
         raise ValueError(f"{output} 中没有可恢复的 Trainer 检查点")
     if not args.resume and output.exists() and any(output.iterdir()):
@@ -824,7 +1044,9 @@ def train(args):
     source = checkpoint or args.model
     # 加载权重时同时从其目录读取 tokenizer，保证相同的 ID 仍对应原来的词表项。
     # 从头预训练时由 --tokenizer 提供词表。向右补齐可保持每条输入和标签的起始位置对齐。
-    tokenizer = AutoTokenizer.from_pretrained(source or args.tokenizer, padding_side="right")
+    tokenizer = AutoTokenizer.from_pretrained(
+        source or args.tokenizer, padding_side="right"
+    )
     if None in (tokenizer.bos_token_id, tokenizer.eos_token_id, tokenizer.pad_token_id):
         raise ValueError("tokenizer 需要定义 BOS、EOS 和 PAD")
     # 2. 在构造模型前设置随机种子，使相同设置下从头训练的初始权重可复现。
@@ -839,21 +1061,32 @@ def train(args):
         raise ValueError("--max-length 必须在 3 与模型的上下文长度之间")
     # 3. 配置一次参数更新如何取样、如何调整学习率，以及多久保存训练状态。
     options = TrainingArguments(
-        output_dir=args.output, num_train_epochs=args.epochs, seed=train_config.seed,
+        output_dir=args.output,
+        num_train_epochs=args.epochs,
+        seed=train_config.seed,
         # 单设备一次前向/反向读 b 条样本（一个 microbatch），累积 G 次后尝试一次更新。
         # 在 W 个普通数据并行进程上，完整窗口共处理 b·G·W 条样本，最后一个窗口可能较短。
-        per_device_train_batch_size=args.batch_size, gradient_accumulation_steps=args.accumulation_steps,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.accumulation_steps,
         # 默认余弦调度无预热。S 是计划更新步数，s 是已推进步数，r=min_lr_rate。
         # η(s)=η_max·[r+(1−r)·(1+cos(πs/S))/2]。首次更新取 η_max，s=S 时得到下限 r·η_max。
-        learning_rate=args.learning_rate, lr_scheduler_type=train_config.lr_scheduler_type,
-        lr_scheduler_kwargs=train_config.lr_scheduler_kwargs, weight_decay=train_config.weight_decay,
+        learning_rate=args.learning_rate,
+        lr_scheduler_type=train_config.lr_scheduler_type,
+        lr_scheduler_kwargs=train_config.lr_scheduler_kwargs,
+        weight_decay=train_config.weight_decay,
         max_grad_norm=train_config.grad_clip,
         # bf16=None 时按设备能力选择混合精度。因果交叉熵仍将 logits 转成 FP32 计算。
-        bf16=(torch.cuda.is_available() and torch.cuda.is_bf16_supported()) if train_config.bf16 is None else train_config.bf16,
+        bf16=(
+            (torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+            if train_config.bf16 is None
+            else train_config.bf16
+        ),
         # 日志和检查点间隔按 Trainer 的 global_step 计数，一个梯度累积窗口结束后计一步。
         # 默认每 125 步保存，最多保留最近两个检查点。report_to 关闭外部实验跟踪服务。
-        save_steps=args.save_steps, save_total_limit=LLM_TRAIN_SETTINGS.save.total_limit,
-        logging_steps=train_config.logging_steps, report_to=train_config.report_to,
+        save_steps=args.save_steps,
+        save_total_limit=LLM_TRAIN_SETTINGS.save.total_limit,
+        logging_steps=train_config.logging_steps,
+        report_to=train_config.report_to,
         average_tokens_across_devices=True,
     )
     # 4. 准备训练集。分布式启动时让本机主进程先做预处理，其余进程随后可复用 Datasets 缓存。
@@ -864,7 +1097,10 @@ def train(args):
     # 输入补 PAD，labels 补 -100，attention_mask 对真实输入取 1、对补齐位置取 0。
     # Trainer 将 labels 和监督 token 总数传给模型，直接使用 forward 返回的损失做反向传播。
     trainer = Trainer(
-        model=model, args=options, train_dataset=data, processing_class=tokenizer,
+        model=model,
+        args=options,
+        train_dataset=data,
+        processing_class=tokenizer,
         data_collator=DataCollatorForSeq2Seq(tokenizer),
     )
     # Trainer 对各 microbatch 做前向和反向传播并累积梯度，在更新前裁剪所有参数的总梯度范数。
@@ -888,12 +1124,17 @@ def generate(args):
     model.to(device).eval()
     if args.raw:
         # 原文续写按预训练的输入格式，从 BOS 和提示正文开始，末尾留给模型继续写。
-        ids = [tokenizer.bos_token_id, *tokenizer.encode(args.prompt, add_special_tokens=False)]
+        ids = [
+            tokenizer.bos_token_id,
+            *tokenizer.encode(args.prompt, add_special_tokens=False),
+        ]
     else:
         # 对话按 SFT 时的模板组织。add_generation_prompt=True 在用户消息之后补上助手的开头，
         # MiniMind 模板默认还会填入空思考块，接下来采样的第一个 token 就从这个位置续写。
         ids = tokenizer.apply_chat_template(
-            [{"role": "user", "content": args.prompt}], add_generation_prompt=True, return_dict=False,
+            [{"role": "user", "content": args.prompt}],
+            add_generation_prompt=True,
+            return_dict=False,
         )
     # 2. 单条提示组成形状为 [1,P] 的输入，P 包含角色标记等特殊 token。
     # --max-new-tokens 只计新增 token，模型的上下文上限要用 P 加上这个数来检查。
@@ -906,50 +1147,88 @@ def generate(args):
     # 采样时，设最后一个位置的词表分数是 z，温度 τ 将概率调整为 softmax(z/τ)。
     # 若生成配置启用了 Top-k，会先限制候选集合。Top-p 再按剩余概率从高到低保留
     # 累计达到 top_p 的最短前缀，重新归一化后随机抽一个 token，遇 EOS 或用完新增长度时结束。
-    sampling_args = {"temperature": sampling.temperature, "top_p": sampling.top_p} if sampling.do_sample else {}
+    sampling_args = (
+        {"temperature": sampling.temperature, "top_p": sampling.top_p}
+        if sampling.do_sample
+        else {}
+    )
     # AMP 训练导出的权重通常为 FP32。支持 BF16 的 GPU 可用 AMP 让 MLA prefill 调用融合 SDPA。
-    bf16 = model.device.type == "cuda" and model.dtype == torch.float32 and torch.cuda.is_bf16_supported()
-    with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16, enabled=bf16):
+    bf16 = (
+        model.device.type == "cuda"
+        and model.dtype == torch.float32
+        and torch.cuda.is_bf16_supported()
+    )
+    with torch.autocast(
+        device_type=model.device.type, dtype=torch.bfloat16, enabled=bf16
+    ):
         result = model.generate(
-            input_ids=inputs, attention_mask=torch.ones_like(inputs), max_new_tokens=args.max_new_tokens,
-            do_sample=sampling.do_sample, use_cache=sampling.use_cache, **sampling_args,
+            input_ids=inputs,
+            attention_mask=torch.ones_like(inputs),
+            max_new_tokens=args.max_new_tokens,
+            do_sample=sampling.do_sample,
+            use_cache=sampling.use_cache,
+            **sampling_args,
         )
     # 4. 解码器模型返回 [提示的 P 个 ID | 新生成的 ID]。取第 0 条的 P 之后部分，
     # 解码时略过 EOS 等特殊 token，终端就只显示本次生成的文本。
-    print(tokenizer.decode(result[0, len(ids):], skip_special_tokens=True))
+    print(tokenizer.decode(result[0, len(ids) :], skip_special_tokens=True))
 
 
 # ==================== 命令行入口 ====================
 def main():
     settings = LLM_TRAIN_SETTINGS
     output_root = Path(settings.save.dir)
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     commands = parser.add_subparsers(dest="stage", required=True)
     for stage in ("pretrain", "sft"):
         # 两个训练阶段共用优化器参数和检查点格式。阶段名同时决定样本编码方式与默认输出目录。
         p = commands.add_parser(stage)
         p.add_argument("data", help="本地 JSONL 文件或通配路径")
         p.add_argument("--output", default=str(output_root / stage))
-        p.add_argument("--model", default=str(output_root / "pretrain") if stage == "sft" else None,
-                       help="从已有 KDA/MLA 模型目录的权重开始新一轮训练")
+        p.add_argument(
+            "--model",
+            default=str(output_root / "pretrain") if stage == "sft" else None,
+            help="从已有 KDA/MLA 模型目录的权重开始新一轮训练",
+        )
         if stage == "pretrain":
             # 从头训练才需要单独给出词表和网络尺寸。加载已有模型时，网络结构随权重目录的 config.json 读取。
             p.add_argument("--tokenizer", default=settings.loader.tokenizer_path)
-            p.add_argument("--hidden-size", type=int, default=settings.param.hidden_size)
-            p.add_argument("--dense", action=argparse.BooleanOptionalAction, default=not settings.param.use_moe,
-                           help="使用稠密前馈层，--no-dense 使用 MoE")
-        p.add_argument("--max-length", type=int, default=settings.loader.data_item_max_length)
+            p.add_argument(
+                "--hidden-size", type=int, default=settings.param.hidden_size
+            )
+            p.add_argument(
+                "--dense",
+                action=argparse.BooleanOptionalAction,
+                default=not settings.param.use_moe,
+                help="使用稠密前馈层，--no-dense 使用 MoE",
+            )
+        p.add_argument(
+            "--max-length", type=int, default=settings.loader.data_item_max_length
+        )
         p.add_argument("--epochs", type=int, default=settings.train.epochs)
         p.add_argument("--batch-size", type=int, default=settings.train.batch_size)
-        p.add_argument("--accumulation-steps", type=int, default=settings.train.accumulation_steps)
-        p.add_argument("--learning-rate", type=float, default=settings.train.learning_rate)
-        p.add_argument("--save-steps", type=int, default=settings.save.step_interval, help="按优化器更新步数保存")
+        p.add_argument(
+            "--accumulation-steps", type=int, default=settings.train.accumulation_steps
+        )
+        p.add_argument(
+            "--learning-rate", type=float, default=settings.train.learning_rate
+        )
+        p.add_argument(
+            "--save-steps",
+            type=int,
+            default=settings.save.step_interval,
+            help="按优化器更新步数保存",
+        )
         p.add_argument("--resume", action="store_true")
     p = commands.add_parser("generate")
     p.add_argument("prompt")
     p.add_argument("--model", default=str(output_root / "sft"))
     p.add_argument("--raw", action="store_true", help="按原始文本续写")
-    p.add_argument("--max-new-tokens", type=int, default=settings.generate.max_new_tokens)
+    p.add_argument(
+        "--max-new-tokens", type=int, default=settings.generate.max_new_tokens
+    )
     args = parser.parse_args()
     # pretrain → out/pretrain → sft → out/sft，generate 默认加载最后一项。
     # 也可单独调用任一阶段，通过 --model 指定它的输入目录。

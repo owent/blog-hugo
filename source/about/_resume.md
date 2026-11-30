@@ -41,7 +41,7 @@ noad: true
   * 设计并实现多种去中性化的分布式系统解决方案，包含:
     * 对象路由系统（业务层关注对象和action，消息路由、重试、路由表刷新和生命周期交给框架层处理）
     * 用户对象的多写单读的异步执行队列
-    * 分布式事务系统以及相关协调者服务
+    * 通用的分布式事务系统以及相关协调者服务
       * 抽象事物管理和底层机制，设计定制化机制以适用于任意业务数据类型和支持业务层定制化。
       * 支持TCC和best-effort模型
       * 支持按业务特性配置性能和一致性取舍（默认Wound-wait，fallback wait-die冲突处理模型，支持Read Your Writes可见性等）
@@ -84,14 +84,14 @@ noad: true
 * 高性能、跨平台C++协程框架: [libcopp][1] 。支持传统有栈协程和C++20无栈协程。提供同一设计模式抽象。
 * Redis高可用解决方案:  [hiredis-happ](https://github.com/owent/hiredis-happ)\(支持redis cluster集群，支持自动重试、断线重连、按需连接\)
 * Excel转表工具集（Excel -&gt; Protobuf、Lua、Msgpack、Json、Xml\Javascript、UnrealEngine DataTable）: <https://github.com/xresloader>
-
-> 1. 文档: <https://xresloader.atframe.work>
-> 3. 转表核心引擎: [xresloader](https://github.com/xresloader/xresloader)
-> 4. 批量转表规范: [xresconv-conf](https://github.com/xresloader/xresconv-conf)
-> 5. 跨平台批量转表CLI工具: [xresconv-cli](https://github.com/xresloader/xresconv-cli)
-> 6. 跨平台批量转表GUI工具: [xresconv-gui](https://github.com/xresloader/xresconv-gui)
-> 7. 读表代码生成器: [xres-code-generator](https://github.com/xresloader/xres-code-generator)
-> 8. 二进制Dump工具: [xresloader-dump-bin](https://github.com/xresloader/xresloader-dump-bin)
+  * 腾讯内部跨多个BG，数十个项目组使用。
+  * 文档: <https://xresloader.atframe.work>
+  * 转表核心引擎: [xresloader](https://github.com/xresloader/xresloader)
+  * 批量转表规范: [xresconv-conf](https://github.com/xresloader/xresconv-conf)
+  * 跨平台批量转表CLI工具: [xresconv-cli](https://github.com/xresloader/xresconv-cli)
+  * 跨平台批量转表GUI工具: [xresconv-gui](https://github.com/xresloader/xresconv-gui)
+  * 读表代码生成器: [xres-code-generator](https://github.com/xresloader/xres-code-generator)
+  * 二进制Dump工具: [xresloader-dump-bin](https://github.com/xresloader/xresloader-dump-bin)
 
 * Github release集成工具: [Upload To Github Release][3] , 商店地址: <https://github.com/marketplace/actions/upload-to-github-release>
 * DDNS工具(Rust lang): [ddns-cli](https://github.com/owent/ddns-cli)
