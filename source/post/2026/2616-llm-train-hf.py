@@ -457,9 +457,16 @@ class KimiLinearDeltaAttention(nn.Module):
         length = x.shape[1]
         valid = attention_mask[:, -length:]
         all_valid = length > 1 and bool(valid.all())
+        # 对应下面 update_conv_state ，每次更新都是拼接增量数据，会越来越长。
         history = cache.get_conv_state(self.layer_idx) if cache is not None else None
-        # state对应论文里的 S 状态
+        # state对应论文里的 S 状态，形状为 (batch, heads, head_dim, head_dim)
+        # 对应下面 update_recurrent_state ，每次更新覆盖数据。长度稳定。
         state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
+        # 这里有个优化。先参考计算过程的公式
+        # - 计算状态: S_i = diag(p_{0→i}) S_in + Σ_{j≤i} (p_{j→i} ⊙ k_j) e_jᵀ
+        # - 对 e 做三角求解: e_i + β_i Σ_{j<i} [k_iᵀ (p_{j→i} ⊙ k_j)] e_j = β_i [v_i - S_inᵀ (p_{0→i} ⊙ k_i)]
+        # 这里可以先不管S_in，提前先并发计算 diag(p_{0→i}), β_i Σ_{j<i} [k_iᵀ (p_{j→i} ⊙ k_j)] 以及三角求解的部分。最后再代入 S_in。
+        # tile决定一次计算 Q/K/V投影和短卷积 的批次，比group尺寸更大是为了减少算子启动次数，方便按GPU的规格调整以便更充分利用硬件。
         tile_size = (
             self._groups_per_prefill_tile * self._chunks_per_group * self._chunk_size
         )
@@ -471,6 +478,7 @@ class KimiLinearDeltaAttention(nn.Module):
             # 推理时按段投影并卷积，每段覆盖整数个递推组。只保留输出、下一段所需的卷积历史和递推状态。
             for start in range(0, length, tile_size):
                 end = min(start + tile_size, length)
+                # 这里就是按tile分发计算
                 tile, history, state = self._forward_tile(
                     x[:, start:end],
                     valid[:, start:end],
