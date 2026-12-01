@@ -61,20 +61,33 @@ noad: true
     * 搜索服务和商品索引服务包含只读副本以及相应的同步机制以降低写节点压力。（之前游戏中所有的掉落物都会查询交易行以获得市场化估值）
   * 维护管理团队共享的AI agent提示词工程（包含一些探索性实验性质优化）
     * 包括基础Agent规则、skills优化。以及一些优化工具的集成（比如tgrep、codegraph这类通过搜索引擎技术或RAG技术减少token消耗的方案尝试）
+  * 同款golang版本框架 <https://github.com/atframework/atsf4g-go>
+    * ***目前应用框架层能力未全部完成，可观测性和一些分布式系统的生态建设也落后于C++版本***
+    * 通信层和C++打通，app管理配置结构和C++互通
+    * 和C++层同款RPC框架和协程任务系统
+      * 针对golang内置的线程池和协程机制，设计了一个 ActorExecutor 和抢令牌模型。允许多个 ActorExecutor 之间在多个线程上并发执行，对单个 ActorExecutor 而言保证同时只有一个线程在运行，且支持多任务并行（RPC的IO期间让出令牌给其他协程任务）。
+    * 除构建系统外，业务开发工具链也是和C++同款，包括模板引擎、导表工具等等。
 
 > * [Utility库](https://github.com/atframework/atframe_utils)
-> * [libatbus - 高性能进程间通信和管理](https://github.com/atframework/libatbus)
+> * [libatbus - 高性能进程间通信和管理(C++版本)](https://github.com/atframework/libatbus)
 >   * 跨平台，高性能。支持Windows、macOS、Linux。
 >   * 动态拓扑，适用于策略路由，动态拓扑和上云时动态切换代理节点。
 >   * 支持 tcp、pipe、共享内存通道。
 >   * 支持golang版本并且和C++版本互通。
 >   * Linux 下无加密无压缩时单核CPU承载300万+QPS或20Gbps吞吐，带加密时150万+QPS或接近16+Gbps吞吐。同时开加密和压缩时150万+QPS或接近8Gbps吞吐。
 >   * 详细压测报告 <https://github.com/owent/libatbus/blob/main/docs/Benchmark.md>
-> * [libatapp - 服务器应用框架](https://github.com/atframework/libatapp)
+> * [libatbus-go - 高性能进程间通信和管理(golang版本)](https://github.com/atframework/libatbus-go)
+>   * 跨平台，高性能。和C++版本互通。
+>   * 支持C++版本共享内存/本地内存通道外的所有通道。
+>   * Linux 下无加密无压缩时平均到单核（算上GC开销）CPU承载90万+QPS或12Gbps吞吐，带加密时60万+QPS或接近5+Gbps吞吐。同时开加密和压缩时60万+QPS或接近6Gbps(解压方)/3Gbps(压缩方)吞吐。
+>   * 详细压测报告 <https://github.com/atframework/libatbus-go/blob/main/docs/Benchmark.md>
+> * [libatapp - 服务器应用框架(C++版本)](https://github.com/atframework/libatapp)
 >   * 跨平台，高性能。支持Windows、macOS、Linux。
 >   * 集成服务发现。支持多种连接层，支持自定义连接层扩展能力。（腾讯内部版本接入tbuspp作为其中一种扩展通信层，并且可以很容易升级或更换这类组件）
 >   * 基于任意标签组合的策略路由和动态网络拓扑支持。
-> * [atsf4g-co - 完整游戏服务器解决方案](https://github.com/atframework/atsf4g-co)
+> * [libatapp-go - 服务器应用框架(golang版本)](https://github.com/atframework/libatapp-go)
+> * [atsf4g-co - 完整游戏服务器解决方案(C++版本)](https://github.com/atframework/atsf4g-co)
+> * [atsf4g-go - 完整游戏服务器解决方案(golang版本)](https://github.com/atframework/atsf4g-go)
 > * [cmake-toolset - 跨平台构建系统](https://github.com/atframework/cmake-toolset)
 >   * 也用于跨客户端（包括UE、Unity等）、服务器的依赖构建。用于管理客户端、服务器共享模块。
 > * [AtgwInnerCli-CSharp - atgateway的C\#适配](https://github.com/atframework/AtgwInnerCli-CSharp)（纯C客户端API的包装，可用于Unity 3D）
