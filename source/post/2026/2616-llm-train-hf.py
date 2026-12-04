@@ -284,6 +284,7 @@ class KimiLinearDeltaAttention(nn.Module):
         self.layer_idx = layer_idx
         self.qkv = nn.Linear(width, 3 * width, bias=False)
         # 每个 Q/K/V 通道独立卷积。宽度为 K 的窗口包含当前输入与前 K−1 个有效位置。
+        # x → qkv(x) → 短卷积 → SiLU → 拆成 q、k、v → q、k 做 L2 归一化 → 递推
         self.conv = nn.Conv1d(
             3 * width,
             3 * width,
@@ -292,6 +293,7 @@ class KimiLinearDeltaAttention(nn.Module):
             bias=False,
         )
         self.qk_eps = config.kda_qk_eps
+        # 门控衰减矩阵，先降维再升维是为了减少计算量
         self.forget = nn.Sequential(
             nn.Linear(width, self.dim, bias=False), nn.Linear(self.dim, width)
         )
@@ -502,6 +504,9 @@ class KimiLinearDeltaAttention(nn.Module):
         qkv = self.qkv(x)
         # 每个头一个写入强度 β，每个 Key 分量一个保留率 α。沿 Value 维广播 α 即可逐行衰减 S。
         # log α_t = -exp(log_rate) · softplus(forget(x_t))，β_t = sigmoid(write(x_t))。
+        # α_t: KDA的逐 Key 通道衰减用的是 Mamba2/GDN 的公式，而不是原版GLA的公式（log α = −exp(A_log) · softplus(f + dt_bias)）
+        #   在log通道下计算以避免溢出
+        # β_t: 每头一个标量的学习率相关的衰减。同DeltaNet
         shape = (batch, length, self.heads, self.dim)
         log_decay = (
             -F.softplus(self.forget(x).reshape(shape).float())
@@ -510,6 +515,7 @@ class KimiLinearDeltaAttention(nn.Module):
         beta = self.write(x).float().sigmoid().unsqueeze(-1)
         if history is None:
             # 通常只存下次还会用到的 K−1 项。K=1 时保留一个槽位供 DynamicCache 标记状态已初始化。
+            # 形状 (B, KQV宽度, K)
             history = qkv.new_zeros(
                 batch, 3 * width, max(1, self.conv.kernel_size[0] - 1)
             )
@@ -518,7 +524,9 @@ class KimiLinearDeltaAttention(nn.Module):
                 batch, self.heads, self.dim, self.dim, dtype=torch.float32
             )
 
+        # 短卷积，让QKV溴代部分前文token的信息，而不是只关注最后一个token
         filtered, history = self._short_convolution(qkv, valid, history, all_valid)
+        # 完了再进激活函数
         qkv_by_head = F.silu(filtered.float()).reshape(
             batch, length, 3, self.heads, self.dim
         )
