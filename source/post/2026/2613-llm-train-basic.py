@@ -591,7 +591,7 @@ class RMSNorm(torch.nn.Module):
 
     def norm(self, x):
         # x.pow(2) 逐元素平方。mean(-1) 沿最后一维取均值，每个 token 得到一个值。
-        # 对形状为 (B, T, D) 的 x，keepdim=True 让结果为 (B, T, 1)，可以沿特征维广播到 x。
+        # 对布局为 (B, T, D) 的 x，keepdim=True 让结果为 (B, T, 1)，可以沿特征维广播到 x。
         # 数据举例
         #    x = [[[1, 2, 3],      ← token A，坐标 (b=0, s=0)
         #        [4, 5, 6]]]       ← token B，坐标 (b=0, s=1)
@@ -739,7 +739,7 @@ class Attention(torch.nn.Module):
         use_cache=False,
         attention_mask=None,
     ):
-        # x的形状 (batch_size, seq_len, hidden_size)
+        # x的布局 (batch_size, seq_len, hidden_size)
         bsz, seq_len, _ = x.shape
         xq, xk, xv = self.q_proj(x), self.k_proj(x), self.v_proj(x)
 
@@ -752,7 +752,7 @@ class Attention(torch.nn.Module):
 
         # 附加Position Embedding
         xq, xk = apply_rotary_pos_emb(xq, xk, cos, sin)
-        # 旧缓存是本层的 (K, V) 对，形状为 (B, T_cached, H_kv, D)。新 K/V 沿序列维接到历史之后。
+        # 旧缓存是本层的 (K, V) 对，布局为 (B, T_cached, H_kv, D)。新 K/V 沿序列维接到历史之后。
         if isinstance(past_key_value, Cache):
             # transformers 5.x Cache（如 DynamicCache）期望 (B, heads, seq, head_dim) 布局，
             # update 沿 seq 维追加并返回完整 K/V；缓存本体就地更新，无需逐层返回
@@ -797,7 +797,7 @@ class Attention(torch.nn.Module):
                     sdpa_mask = sdpa_mask & causal_mask
             # SDPA = Scaled Dot Product Attention，缩放点积注意力:
             # - scaled_dot_product_attention 是PyTorch标准注意力的封装。
-            # - SDPA 是多后端调度器,满足特定条件（比如CUDA + bf16 + 常规形状)可能会用 FlashAttention(https://owent.net/2026/2611.html#flashattention)
+            # - SDPA 是多后端调度器,满足特定条件（比如CUDA + bf16 + 常规布局)可能会用 FlashAttention(https://owent.net/2026/2611.html#flashattention)
             output = torch.nn.functional.scaled_dot_product_attention(
                 xq,
                 xk,
@@ -809,7 +809,7 @@ class Attention(torch.nn.Module):
         else:
             # @是矩阵乘法: $Q K^{\top}$
             scores = (xq @ xk.transpose(-2, -1)).float() / math.sqrt(self.head_dim)
-            # scores 的形状是 (B, H, T_q, T_kv)
+            # scores 的布局是 (B, H, T_q, T_kv)
             if self.is_causal:
                 # 缓存场景下 T_kv 可能长于 T_q，只对最后 seq_len 个 key 做因果上三角掩码。
                 # torch.triu(input, diagonal=0)   # 保留上三角：col − row ≥ diagonal 的元素，其余清零
@@ -828,7 +828,7 @@ class Attention(torch.nn.Module):
                 scores += (
                     1.0 - attention_mask.unsqueeze(1).unsqueeze(2).to(scores.dtype)
                 ) * -1e9
-            # 注意力算法，softmax后再乘V矩阵，结果形状为 (B, H, T_q, D)
+            # 注意力算法，softmax后再乘V矩阵，结果布局为 (B, H, T_q, D)
             output = (
                 self.attn_dropout(
                     torch.nn.functional.softmax(scores, dim=-1).type_as(xq)
@@ -860,10 +860,10 @@ class FeedForward(torch.nn.Module):
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        # 输入 x 的形状为 (B, T, hidden_size)。
+        # 输入 x 的布局为 (B, T, hidden_size)。
         # 1. gate_proj 和 up_proj 分别对每个 token 做线性投影，得到两个 (B, T, intermediate_size) 张量。
         # 2. act_fn 逐元素作用于 gate_proj 的输出。默认 SiLU 的输出可以为负，也可以大于 1。
-        # 3. 这里的 * 是逐元素乘（⊙），用门控分支的各分量缩放 up_proj 的对应分量，形状不变。
+        # 3. 这里的 * 是逐元素乘（⊙），用门控分支的各分量缩放 up_proj 的对应分量，布局不变。
         # 4. down_proj 将乘积投影回 (B, T, hidden_size)，供残差连接使用。
         return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
@@ -895,7 +895,7 @@ class MOEFeedForward(torch.nn.Module):
         # 对全部专家的 logits 做 softmax，得到路由概率，用于 Top-k 选择和负载统计。
         scores = torch.nn.functional.softmax(self.gate(x_flat), dim=-1)
 
-        # topk_weight, topk_idx的形状是  (batch_size*seq_len, num_experts_per_tok)
+        # topk_weight, topk_idx的布局是  (batch_size*seq_len, num_experts_per_tok)
         topk_weight, topk_idx = torch.topk(
             scores, k=self.config.num_experts_per_tok, dim=-1, sorted=False
         )
@@ -928,7 +928,7 @@ class MOEFeedForward(torch.nn.Module):
                 )  # k=1: 1.0 forward on purpose, gradient via straight-through
         y = torch.zeros_like(x_flat)
         for i, expert in enumerate(self.experts):
-            # 逐元素比较，mask形状 (batch_size*seq_len, num_experts_per_tok)
+            # 逐元素比较，mask布局 (batch_size*seq_len, num_experts_per_tok)
             # 表示这个专家被用到的位置
             mask = topk_idx == i
             if mask.any():
@@ -951,7 +951,7 @@ class MOEFeedForward(torch.nn.Module):
                 #   ③ .flatten()        →  [0, 2, 4, 5]              (4,)
                 #      拍平成行号列表 = 选了专家 1 的 token 编号
                 token_idx = mask.any(dim=-1).nonzero().flatten()
-                # A[B] 是布尔索引。A、B 形状相同时，返回 A 中 B 为 True 的位置组成的一维张量。
+                # A[B] 是布尔索引。A、B 布局相同时，返回 A 中 B 为 True 的位置组成的一维张量。
                 # 每行至多有一个 True，所以 topk_weight[mask] 的顺序与上面的 token_idx 一致。
                 # view(-1, 1) 将权重变成 (选中的 token 数, 1)，乘法时沿专家输出的特征维广播。
                 #   如果两个张量A: (N, M) float，B: (N, M) bool 。A[B] 的操作是超出所有位置B为True的A的值。
@@ -977,7 +977,7 @@ class MOEFeedForward(torch.nn.Module):
                 else torch.ones(batch_size * seq_len, dtype=torch.bool, device=x.device)
             )
             if valid.any():
-                # load 的形状: (num_experts_per_tok, num_experts)
+                # load 的布局: (num_experts_per_tok, num_experts)
                 load = (
                     # 把最后一维的下标向量转成one-hot向量（即对应位置填1，其他填0）。
                     # 数据类型是int64，会增加一维。
@@ -991,7 +991,7 @@ class MOEFeedForward(torch.nn.Module):
                 )
                 # 这里的aux_loss就是 文章公式里的 $a_{layer}$ 。
                 self.aux_loss = (
-                    # scores[valid].mean(0) 就是公式里的 p̄ ,形状为 (8)。
+                    # scores[valid].mean(0) 就是公式里的 p̄ ,布局为 (8)。
                     # load * scores[valid].mean(0)时会先把 scores[valid].mean(0) 广播右对齐。
                     # 比如:
                     #   load[0]: [l00, l01, l02, ..., l07]      p̄: [p0, p1, ..., p7]
@@ -1010,7 +1010,7 @@ class MOEFeedForward(torch.nn.Module):
             # 推理时不消费这个，只用专家权重topk_weight。所以这里设置为0即可。
             self.aux_loss = scores.new_zeros(1).squeeze()
 
-        # 转换回和输入一样的形状
+        # 转换回和输入一样的布局
         return y.view(batch_size, seq_len, hidden_dim)
 
 
@@ -1033,7 +1033,7 @@ class OWenTLLMBlock(torch.nn.Module):
         use_cache=False,
         attention_mask=None,
     ):
-        # hidden_states形状 (B, T, hidden_size)
+        # hidden_states布局 (B, T, hidden_size)
         residual = hidden_states
         # 注意力计算
         hidden_states, present_key_value = self.self_attn(
@@ -1110,7 +1110,7 @@ class OWenTLLMModel(torch.nn.Module):
     ):
         batch_size, seq_length = input_ids.shape
         # 并行支持两种缓存格式：transformers 5.x 的 Cache 类对象（如 DynamicCache）
-        # 与旧版 list[(K, V)] 元组（每层一个 (K, V)，K/V 形状 (B, T_cached, 4, 96)）
+        # 与旧版 list[(K, V)] 元组（每层一个 (K, V)，K/V 布局 (B, T_cached, 4, 96)）
         is_hf_cache = isinstance(past_key_values, Cache)
         if is_hf_cache:
             # Cache 对象由各层 Attention 调 update 就地更新，已处理长度从缓存读取；
@@ -1177,7 +1177,7 @@ class OWenTLLMForCausalLM(PreTrainedModel, GenerationMixin):
         self.model = OWenTLLMModel(self.config)
 
         # 输出嵌入(Output Embedding)
-        #   nn.Linear(in_features, out_features) 线性变换的两个参数不是权重矩阵的形状。
+        #   nn.Linear(in_features, out_features) 线性变换的两个参数不是权重矩阵的布局。
         #     构造参数是 (输入维, 输出维)
         #   $y = x \dot W^{\top}$
         self.lm_head = torch.nn.Linear(
@@ -1201,7 +1201,7 @@ class OWenTLLMForCausalLM(PreTrainedModel, GenerationMixin):
         **kwargs,
     ):
         # 返回 (隐藏层矩阵, K/V缓存, MoE 的负载均衡辅助损失 $A_i$)
-        # hidden_states 形状 (batch, seq_len, hidden_size) = (B, T, 768) 的三维浮点张量。
+        # hidden_states 布局 (batch, seq_len, hidden_size) = (B, T, 768) 的三维浮点张量。
         #                     第 0 维 batch、第 1 维序列位置、第 2 维每个位置的特征向量。
         #                     seq_len 对应输入 input_ids 的位置。
         hidden_states, past_key_values, aux_loss = self.model(
@@ -1219,7 +1219,7 @@ class OWenTLLMForCausalLM(PreTrainedModel, GenerationMixin):
         # (B, T', hidden_size) -> (B, T', vocab_size))
         logits = self.lm_head(hidden_states[:, slice_indices, :])
         loss = None
-        # labels的形状是 (B, T)
+        # labels的布局是 (B, T)
         if labels is not None:
             # labels 与 logits 同窗错位：logits 的槽位 t 预测原序列 t+1 处的 token。
             # logits_to_keep=0 时窗口为全量，等价于原先的 labels[..., 1:]；
@@ -1230,10 +1230,10 @@ class OWenTLLMForCausalLM(PreTrainedModel, GenerationMixin):
             else:
                 # 张量索引形式：槽位是前 k-1 个被保留位置，目标取各自 +1 处
                 y = labels[..., logits_to_keep[:-1] + 1]
-            # 连续布局 (contiguous) 的含义：如果张量的内存布局与逻辑形状一致，原样返回；
+            # 连续布局 (contiguous) 的含义：如果张量的内存布局与逻辑布局一致，原样返回；
             #   否则新分配一块内存，把数据按逻辑顺序重新排布一份副本。
-            #   它不改变形状和数值，改变的只是“数值在内存里摆放的顺序”。
-            #   逻辑形状:            [[a, b, c],
+            #   它不改变布局和数值，改变的只是“数值在内存里摆放的顺序”。
+            #   逻辑布局:            [[a, b, c],
             #                        [d, e, f]]
             #   连续布局 (contiguous): 内存 abcdef，strides=(3, 1)
             #                         → 元素(i,j) 在偏移 i*3 + j 处
@@ -1370,7 +1370,7 @@ class OWenTLLMForCausalLM(PreTrainedModel, GenerationMixin):
             # 取top k
             if top_k > 0:
                 # torch.topk(logits, top_k)          : 每行取前 top_k 大：返回 (values, indices)
-                # [0]                                : 只要 values，形状 (B, top_k)，已降序
+                # [0]                                : 只要 values，布局 (B, top_k)，已降序
                 # [..., -1, None]                    : -1 = top_k 个里的最后一个 = 第 k 名的分数（门槛值）
                 #                                    : 前面的-1操作会导致降一维，所以这里要用 None 补回来
                 # logits < 该阈值                   : 得到 (B, V) 布尔掩码，True 表示得分低于第 k 名

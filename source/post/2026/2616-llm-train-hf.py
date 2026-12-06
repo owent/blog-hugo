@@ -307,9 +307,13 @@ class KimiLinearDeltaAttention(nn.Module):
         self.out = nn.Linear(width, width, bias=False)
 
     def _short_convolution(self, qkv, valid, history, all_valid):
+        # qkv 的布局是 (B, length, 3*width)
         batch, length, _ = qkv.shape
+        # kernel 的布局是 (3*width, kda_conv_kernel_size)，history的布局是 (B, 3*width, kda_conv_kernel_size)
         kernel = self.conv.weight[:, 0].to(qkv.dtype)
+        # history 的布局是 (B, 3*width, kda_conv_kernel_size)
         kernel_size, history_size = kernel.shape[-1], history.shape[-1]
+        # Decode时只有一个token比较简单，直接剔除第一个追加最后一个即可
         if length == 1:
             sequence = torch.cat((history, qkv.transpose(1, 2)), dim=-1)
             filtered = (sequence[..., -kernel_size:] * kernel).sum(-1).unsqueeze(1)
@@ -321,18 +325,25 @@ class KimiLinearDeltaAttention(nn.Module):
         # 有 PAD 时将有效 token 放在前面，卷积按有效位置前进，历史也只随有效 token 更新。
         packed = qkv
         if not all_valid:
+            # consumed 布局 (B, length): 每个位置处“截至当前（含）的有效 token 数”
             consumed = valid.long().cumsum(dim=-1)
             positions = torch.arange(length, device=qkv.device)
+            # packed_index 布局 (B, length)
+            # 这个packed_index索引就把有效数据放前面，pad放后面了
             packed_index = torch.where(
+                # positions - consumed 表示前面由多少个pad
                 valid, consumed - 1, consumed[:, -1:] + positions - consumed
             )
+            # packed[i, index[i, j, c], c] = qkv[i, j, c], 相当于把有效token的qkv放到前面
             packed = torch.empty_like(qkv).scatter(
                 1, packed_index.unsqueeze(-1).expand_as(qkv), qkv
             )
+        # 历史叠加有效token
         sequence = torch.cat((history.transpose(1, 2), packed), dim=1)
 
         # z[i,c] = Σ_r sequence[i+offset+r,c] · kernel[c,r]。每次只读取一个偏移的切片。
         # K=1 时跳过缓存用的占位槽。低精度乘积在 FP32 中相加。
+        # 这个卷积计算的公式也来自于 DeltaNet 的论文。
         offset = history_size + 1 - kernel_size
         accum_dtype = (
             torch.float32 if qkv.dtype in (torch.float16, torch.bfloat16) else qkv.dtype
@@ -349,7 +360,9 @@ class KimiLinearDeltaAttention(nn.Module):
             # 单独复制少量尾部位置，缓存无须持有整段投影。
             return filtered, sequence[:, -history_size:].transpose(1, 2).clone()
 
+        # 如果有遮挡，那么重新把遮挡位置置零
         batch_index = torch.arange(batch, device=qkv.device)[:, None]
+        # (consumed - 1).clamp_min(0) 用于把filtered的压实有效token的位置转回成原始位置
         filtered = filtered[batch_index, (consumed - 1).clamp_min(0)].masked_fill(
             ~valid.unsqueeze(-1), 0
         )
@@ -357,25 +370,36 @@ class KimiLinearDeltaAttention(nn.Module):
         return filtered, sequence[batch_index, tail].transpose(1, 2)
 
     def _chunk_coefficients(self, q, k, log_decay):
+        # 输入的 q, k, log_decay 布局都是 (B, H, N, C, d)
         positions = torch.arange(q.shape[-2], device=q.device)
+        # earlier 按位置的下三角阵
         earlier = positions[:, None] > positions[None, :]
         # 省略批次、头和块编号，块内位置从 1 编号。gamma[i] = p_{0→i}，即论文的 γᵢ。
         gamma = log_decay.cumsum(dim=-2).exp()
         # p_{j→i} = exp(Σ_{j<u≤i} log α_u)，对角线为 1，未来位置 j > i 置零。
         # 直接累加所需区间，避免两个很小的累计保留率相除。
+        # log_between -> (..., C, C, d), 使用 ~earlier 处理过之后，C ,C 部分变上三角阵
         log_between = log_decay.unsqueeze(-2).masked_fill(~earlier.unsqueeze(-1), 0)
         between = (
+            # 累计起来，构造 p_{j→i} = exp(Σ_{j<u≤i} log α_u)
             log_between.cumsum(dim=-3)
             .masked_fill(earlier.T.unsqueeze(-1), -torch.inf)
             .exp()
         )
+
+        # k 先变换为              (B, H, N, 1, C, d)
+        # 然后和 between 逐元素乘 (B, H, N, C, C, d)
         decayed_keys = between * k.unsqueeze(-3)
+        # decayed_keys 的布局是                 (B, H, N, C_i, C_j, d)
+        # torch.stack((k, q), dim=-1)) 的布局是 (B, H, N, C,   d,   2)
         # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)，query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。
         key_key, query_key = (decayed_keys @ torch.stack((k, q), dim=-1)).unbind(-1)
         return gamma, key_key, query_key, decayed_keys[..., -1, :, :].contiguous()
 
     def _chunk_group(self, q, k, v, log_decay, beta, state, count):
-        # 输入布局为 [B,H,T,d]。单 token 解码按式 (1) 直接更新状态，省去三角求解。
+        # qkv 布局为 [B,heads,C,dim]。单 token 解码按式 (1) 直接更新状态，省去三角求解。
+        # log_decay 的布局 (B, heads, C, dim)
+        # beta 的布局 (B, heads, C, 1)
         if q.shape[-2] == 1:
             # D_t = diag(α_t) S_{t-1}，exp(log α_t) 沿 Value 维广播。
             decayed = log_decay.squeeze(-2).exp().unsqueeze(-1) * state
@@ -385,10 +409,13 @@ class KimiLinearDeltaAttention(nn.Module):
             # o_tᵀ = q_tᵀ S_t。
             return q @ updated, updated
 
-        # 布局为 [B,H,N,C,d]，N=count 是组内块数，取 2 的幂。每块有独立的 C×C 三角系统。
+        # 布局调整为 [B,heads,N,C,dim]，N=count 是组内块数，取 2 的幂。每块有独立的 C×C 三角系统。
         q, k, v, log_decay, beta = (
             t.unflatten(-2, (count, -1)) for t in (q, k, v, log_decay, beta)
         )
+        # gamma[i] = p_{0→i}，即论文的 γᵢ。布局 (B, H, N, C, d)
+        # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)， 用于构造文章中 H 三角阵。布局 (B, H, N, C_i, C_j)
+        # query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。布局 (B, H, N, C_i, C_j)
         gamma, key_key, query_key, end_keys = self._chunk_coefficients(q, k, log_decay)
         end_keys_t = end_keys.transpose(-1, -2)  # 第 j 列是 p_{j→C} ⊙ k_j。
         # 式 (6)。M = (I + H_γ)⁻¹ B，H_γ[i,j] = β_i · key_key[i,j]（j < i），B = diag(β)。
@@ -445,7 +472,7 @@ class KimiLinearDeltaAttention(nn.Module):
 
         return initial, next_state
 
-    # 逐 token 公式（Kimi Linear 式 1）。S 的形状为 [d_key, d_value]。
+    # 逐 token 公式（Kimi Linear 式 1）。S 的布局为 [d_key, d_value]。
     # D_t = diag(α_t) S_{t-1}，e_t = β_t (v_t - D_tᵀ k_t)。
     # S_t = D_t + k_t e_tᵀ，o_t = S_tᵀ q_t。
     # 对一个长度为 C 的块，记 p_{j→i} = ∏_{u=j+1}^{i} α_u，其中 p_{i→i}=1。
@@ -461,7 +488,7 @@ class KimiLinearDeltaAttention(nn.Module):
         all_valid = length > 1 and bool(valid.all())
         # 对应下面 update_conv_state ，每次更新都是拼接增量数据，会越来越长。
         history = cache.get_conv_state(self.layer_idx) if cache is not None else None
-        # state对应论文里的 S 状态，形状为 (batch, heads, head_dim, head_dim)
+        # state对应论文里的 S 状态，布局为 (batch, heads, head_dim, head_dim)
         # 对应下面 update_recurrent_state ，每次更新覆盖数据。长度稳定。
         state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
         # 这里有个优化。先参考计算过程的公式
@@ -515,7 +542,7 @@ class KimiLinearDeltaAttention(nn.Module):
         beta = self.write(x).float().sigmoid().unsqueeze(-1)
         if history is None:
             # 通常只存下次还会用到的 K−1 项。K=1 时保留一个槽位供 DynamicCache 标记状态已初始化。
-            # 形状 (B, KQV宽度, K)
+            # 布局 (B, KQV宽度, K)
             history = qkv.new_zeros(
                 batch, 3 * width, max(1, self.conv.kernel_size[0] - 1)
             )
@@ -524,12 +551,14 @@ class KimiLinearDeltaAttention(nn.Module):
                 batch, self.heads, self.dim, self.dim, dtype=torch.float32
             )
 
-        # 短卷积，让QKV溴代部分前文token的信息，而不是只关注最后一个token
+        # 短卷积，让QKV携带部分前文token的信息，而不是只关注最后一个token
         filtered, history = self._short_convolution(qkv, valid, history, all_valid)
         # 完了再进激活函数
         qkv_by_head = F.silu(filtered.float()).reshape(
             batch, length, 3, self.heads, self.dim
         )
+        # permute(2, 0, 3, 1, 4)   # (B,L,3,H,D) → (3,B,H,L,D)
+        # unbind(0)                # 沿 dim-0 切成 3 个 (B,H,L,D) 张量（QKV）
         q, k, v = qkv_by_head.permute(2, 0, 3, 1, 4).unbind(0)
         # 每个头用 z / √(Σ z² + ε) 归一化 Q、K，再给 Query 乘 1/√d。
         q = (
@@ -540,7 +569,9 @@ class KimiLinearDeltaAttention(nn.Module):
         k = k * torch.rsqrt(k.square().sum(-1, keepdim=True) + self.qk_eps)
         # PAD 取 log α_t = 0、β_t = 0，因此 D_t = S_{t-1}、e_t = 0。
         pad = ~valid[:, None, :, None]
+        # log_decay 的布局 (B, length, heads, dim) -> (B, heads, length, dim)
         log_decay = log_decay.transpose(1, 2).masked_fill(pad, 0)
+        #  beta 的布局 (B, length, heads, 1) -> (B, heads, length, 1)
         beta = beta.transpose(1, 2).masked_fill(pad, 0)
 
         outputs = []
@@ -548,6 +579,7 @@ class KimiLinearDeltaAttention(nn.Module):
         with torch.autocast(device_type=x.device.type, enabled=False):
             start = 0
             chunk_size = self._chunk_size
+            # 块间采用递归式
             while start < length:
                 # 树形合并每次取 2 的幂个完整块，最后不足 C 个 token 时单独作为一块。
                 full_chunks = min(
@@ -586,8 +618,8 @@ class MultiHeadLatentAttention(nn.Module):
         self.out = nn.Linear(width, width, bias=False)
 
     def _prefill(self, q, latent, shared, mask):
-        # latent 形状 (B, 1, total, rank), shared 形状 (B, 1, total, shared_dim)
-        # q 形状 (B, heads, total, dim + shared_dim)
+        # latent 布局 (B, 1, total, rank), shared 布局 (B, 1, total, shared_dim)
+        # q 布局 (B, heads, total, dim + shared_dim)
         # prefill时 total == length
         batch, _, length, _ = q.shape
         # 每头从潜向量投影出 [K_h; V_h]，再将共享分量拼到 K_h 的末尾。
@@ -596,14 +628,14 @@ class MultiHeadLatentAttention(nn.Module):
             .reshape(batch, length, self.heads, 2 * self.dim)
             .transpose(1, 2)
         )
-        # 计算时升维回来，然后分割成K和V矩阵。最终形状都是 (B, heads, total, dim)
+        # 计算时升维回来，然后分割成K和V矩阵。最终布局都是 (B, heads, total, dim)
         key, value = kv.chunk(2, dim=-1)
         key = torch.cat((key, shared.expand(-1, self.heads, -1, -1)), dim=-1)
         # 将 V 补零到 Q/K 的头维，让 SDPA 能选择融合内核。缩放仍是 1/√(dim+shared_dim)，读出取回原 Value 维。
         value = F.pad(value, (0, self.shared_dim))
         if mask.all():
             # scaled_dot_product_attention 是PyTorch标准注意力的封装，在条件允许时，会使用FlashAttention计算。
-            # 最后取回每头的dim维即可,最终返回形状 (B, heads, total, dim)
+            # 最后取回每头的dim维即可,最终返回布局 (B, heads, total, dim)
             return F.scaled_dot_product_attention(q, key, value, is_causal=True)[
                 ..., : self.dim
             ]
@@ -623,7 +655,7 @@ class MultiHeadLatentAttention(nn.Module):
                 v_row.index_select(-2, indices),
                 is_causal=True,
             )[..., : self.dim]
-            # active的形状是 (1, heads, total, dim), 先用和active相同的设备创建全零张量。然后按索引copy active的值
+            # active的布局是 (1, heads, total, dim), 先用和active相同的设备创建全零张量。然后按索引copy active的值
             outputs.append(
                 active.new_zeros((1, self.heads, length, self.dim)).index_copy(
                     -2, indices, active
@@ -634,8 +666,8 @@ class MultiHeadLatentAttention(nn.Module):
         return torch.cat(outputs, dim=0)
 
     def _read_latent(self, q, latent, shared, mask):
-        # latent 形状 (B, 1, total, rank), shared 形状 (B, 1, total, shared_dim)
-        # q 形状 (B, heads, length, dim + shared_dim)
+        # latent 布局 (B, 1, total, rank), shared 布局 (B, 1, total, shared_dim)
+        # q 布局 (B, heads, length, dim + shared_dim)
         batch, _, length, _ = q.shape
         total = latent.shape[-2]
         # up 的每个头依次存 W_K、W_V。qᵀ(W_K c) = (qᵀW_K)c。
@@ -643,13 +675,13 @@ class MultiHeadLatentAttention(nn.Module):
         key_weight, value_weight = self.up.weight.reshape(
             self.heads, 2, self.dim, self.rank
         ).unbind(dim=1)
-        # local_q 形状 (B, heads, length, dim), shared_q 形状 (B, heads, length, shared_dim)
+        # local_q 布局 (B, heads, length, dim), shared_q 布局 (B, heads, length, shared_dim)
         local_q, shared_q = q.split((self.dim, self.shared_dim), dim=-1)
-        # latent_q 形状 (B, heads, length, rank)
+        # latent_q 布局 (B, heads, length, rank)
         latent_q = local_q @ key_weight
         # 将头和 Query 位置合在同一维，多个头直接读同一份潜向量，保留原缩放 1/√(dim+shared_dim)。
-        latent = latent.squeeze(1)  # 形状变为 (B, total, rank)
-        shared = shared.squeeze(1)  # 形状变为 (B, total, shared_dim)
+        latent = latent.squeeze(1)  # 布局变为 (B, total, rank)
+        shared = shared.squeeze(1)  # 布局变为 (B, total, shared_dim)
         scale = q.shape[-1] ** -0.5  # 这个操作就是对最后一维做 1/√(dim+shared_dim)
 
         # total是所有的token数，positions -> [0, 1, 2, ..., total - 1]
@@ -674,9 +706,9 @@ class MultiHeadLatentAttention(nn.Module):
             # 取当前计算块的位置序列, S = total - length, current -> [S, S + 1, S + 2, ..., S + end - 1]
             current = positions[total - length + start : total - length + end]
             # current[:, None] 是把 current 排成一列 [[S], [S + 1], ..., [S + end - 1]]
-            # positions <= current[:, None] 会执行右对齐再产生因果mask矩阵,然后执行 [None, None, :, :] 把形状变为 (1, 1, end - start, total)
-            # 传入的mask形状为 (B, total), 然后变为 (B, 1, 1, total) 后和上面与操作，去除padding
-            # 最终 allowed 形状为 (B, 1, end - start, total)
+            # positions <= current[:, None] 会执行右对齐再产生因果mask矩阵,然后执行 [None, None, :, :] 把布局变为 (1, 1, end - start, total)
+            # 传入的mask布局为 (B, total), 然后变为 (B, 1, 1, total) 后和上面与操作，去除padding
+            # 最终 allowed 布局为 (B, 1, end - start, total)
             allowed = (positions <= current[:, None])[None, None, :, :] & mask[
                 :, None, None, :
             ]
@@ -685,7 +717,7 @@ class MultiHeadLatentAttention(nn.Module):
             # softmax 归一化得到注意力权重。屏蔽位置经 softmax 后不严格为 0，需要再置零一次，最后转回 latent 的 dtype。
             weights = scores.softmax(-1).masked_fill(~allowed, 0).to(latent.dtype)
             # 把头和 Query 位置合并成一维后对潜向量加权求和，再拆回 (B, heads, end - start, rank) 的上下文。
-            # weights.flatten(1, 2) 后形状是 (B, heads * (end - start), total)
+            # weights.flatten(1, 2) 后布局是 (B, heads * (end - start), total)
             # V矩阵=V W_v。这里先聚合潜向量，再投影一次：Σ_j a_j(W_V c_j) = W_V (Σ_j a_j c_j) 。这就省掉了为每个历史 token 单独重建 Value 的计算。
             context = (weights.flatten(1, 2) @ latent).reshape(
                 batch, self.heads, end - start, self.rank
@@ -704,7 +736,7 @@ class MultiHeadLatentAttention(nn.Module):
         # RMS 的平方和用 FP32 计算，缓存按投影的 dtype 存放。添加的单头维度供所有头共享。
         latent = self.norm(latent.float()).to(latent.dtype).unsqueeze(1)
         shared = shared.unsqueeze(1)
-        # 此时 latent 形状 (B, 1, total, rank), shared 形状 (B, 1, total, shared_dim)
+        # 此时 latent 布局 (B, 1, total, rank), shared 布局 (B, 1, total, shared_dim)
         # rank默认值 2*dim, shared_dim默认值 dim/2
         if cache is not None:
             # 每个位置缓存一份潜向量和共享 Key，共 rank + shared_dim 个元素。
@@ -715,7 +747,7 @@ class MultiHeadLatentAttention(nn.Module):
             heads = self._prefill(q, latent, shared, attention_mask)
         else:
             heads = self._read_latent(q, latent, shared, attention_mask)
-        # 还原成输入的形状
+        # 还原成输入的布局
         heads = heads.transpose(1, 2).reshape(batch, length, width)
         # 最终输出还是要乘上掩码把 PAD 位置的输出置零，避免污染后续层的统计量。
         return self.out(heads) * attention_mask[:, -length:, None]
@@ -747,7 +779,7 @@ class HybridBlock(nn.Module):
         flat = h.flatten(0, 1)
         logits, weights, indices = self.router(flat)
 
-        # 仍然是 [B*T, hidden] 的形状，经专家后恢复为 [B, T, hidden] ，然后加残差连接后输出。
+        # 仍然是 [B*T, hidden] 的布局，经专家后恢复为 [B, T, hidden] ，然后加残差连接后输出。
         # 同时输出专家路由的 logits
         return x + self.experts(flat, indices, weights).reshape_as(x), logits
 
@@ -901,7 +933,7 @@ def new_model(tokenizer, width=None, dense=None):
     if not dense and not 1 <= param.moe_num_experts_per_tok <= param.moe_num_experts:
         raise ValueError("每个 token 激活的专家数应在 1 与总专家数之间")
     config = HybridConfig(
-        # 词表大小 V 直接取自 tokenizer。形状为 [B,T] 的 token ID 查表后得到 [B,T,H]，
+        # 词表大小 V 直接取自 tokenizer。布局为 [B,T] 的 token ID 查表后得到 [B,T,H]，
         # B 是 batch 大小，T 是当前序列长度。这些向量依次经过 num_hidden_layers 个 Decoder Block。
         vocab_size=len(tokenizer),
         hidden_size=width,
@@ -1152,7 +1184,7 @@ def generate(args):
             add_generation_prompt=True,
             return_dict=False,
         )
-    # 2. 单条提示组成形状为 [1,P] 的输入，P 包含角色标记等特殊 token。
+    # 2. 单条提示组成布局为 [1,P] 的输入，P 包含角色标记等特殊 token。
     # --max-new-tokens 只计新增 token，模型的上下文上限要用 P 加上这个数来检查。
     inputs = torch.tensor([ids], device=model.device)
     if len(ids) + args.max_new_tokens > model.config.max_position_embeddings:
