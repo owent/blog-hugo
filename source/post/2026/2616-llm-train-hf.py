@@ -332,7 +332,9 @@ class KimiLinearDeltaAttention(nn.Module):
             # 这个packed_index索引就把有效数据放前面，pad放后面了
             packed_index = torch.where(
                 # positions - consumed 表示前面由多少个pad
-                valid, consumed - 1, consumed[:, -1:] + positions - consumed
+                valid,
+                consumed - 1,
+                consumed[:, -1:] + positions - consumed,
             )
             # packed[i, index[i, j, c], c] = qkv[i, j, c], 相当于把有效token的qkv放到前面
             packed = torch.empty_like(qkv).scatter(
@@ -370,7 +372,7 @@ class KimiLinearDeltaAttention(nn.Module):
         return filtered, sequence[batch_index, tail].transpose(1, 2)
 
     def _chunk_coefficients(self, q, k, log_decay):
-        # 输入的 q, k, log_decay 布局都是 (B, H, N, C, d)
+        # 输入的 q, k, log_decay 布局都是 (B, heads, N, C, d)
         positions = torch.arange(q.shape[-2], device=q.device)
         # earlier 按位置的下三角阵
         earlier = positions[:, None] > positions[None, :]
@@ -387,13 +389,20 @@ class KimiLinearDeltaAttention(nn.Module):
             .exp()
         )
 
-        # k 先变换为              (B, H, N, 1, C, d)
-        # 然后和 between 逐元素乘 (B, H, N, C, C, d)
+        # k 先变换为              (B, heads, N, 1,   C,   d)
+        # 然后和 between 逐元素乘 (B, heads, N, C,   C,   d)
+        # decayed_keys 的布局是   (B, heads, N, C_i, C_j, d)
+        # 这里的结果对应文章中 p_{j→i} k_{s+v} 的部分（不是 k_{s+u}）
+        #   这个用在计算 o_{s+u} 时的第二个公式，和用于构造计算 e_{s+u} 时用于三角求解的H_{uv}矩阵
         decayed_keys = between * k.unsqueeze(-3)
-        # decayed_keys 的布局是                 (B, H, N, C_i, C_j, d)
-        # torch.stack((k, q), dim=-1)) 的布局是 (B, H, N, C,   d,   2)
+
+        # decayed_keys 的布局是                 (B, heads, N, C_i, C_j, d)
+        # torch.stack((k, q), dim=-1)) 的布局是 (B, heads, N, C,   d,   2) , 这里的k对应文章中的 k_{s+u}
         # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)，query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。
         key_key, query_key = (decayed_keys @ torch.stack((k, q), dim=-1)).unbind(-1)
+        # decayed_keys[..., -1, :, :].contiguous() 取C_i的最后一行，这样C_j每个对应Σ_{v=1}_{u} 中的v
+        #   contiguous()用于复制数据到紧凑布局，并丢掉原始的大中间张量以节省显存
+        #   输出的布局是 (B, heads, N, C, d)
         return gamma, key_key, query_key, decayed_keys[..., -1, :, :].contiguous()
 
     def _chunk_group(self, q, k, v, log_decay, beta, state, count):
@@ -403,9 +412,9 @@ class KimiLinearDeltaAttention(nn.Module):
         if q.shape[-2] == 1:
             # D_t = diag(α_t) S_{t-1}，exp(log α_t) 沿 Value 维广播。
             decayed = log_decay.squeeze(-2).exp().unsqueeze(-1) * state
-            # 代码用行向量存放 q_tᵀ、k_tᵀ、v_tᵀ。e_tᵀ = β_t (v_tᵀ - k_tᵀ D_t)，S_t = D_t + k_t e_tᵀ。
-            error = beta * (v - k @ decayed)
-            updated = decayed + k.transpose(-1, -2) @ error
+            # 代码用行向量存放 q_tᵀ、k_tᵀ、v_tᵀ。误差项 e_tᵀ = β_t (v_tᵀ - k_tᵀ D_t)，S_t = D_t + k_t e_tᵀ。
+            error_term = beta * (v - k @ decayed)
+            updated = decayed + k.transpose(-1, -2) @ error_term
             # o_tᵀ = q_tᵀ S_t。
             return q @ updated, updated
 
@@ -413,29 +422,38 @@ class KimiLinearDeltaAttention(nn.Module):
         q, k, v, log_decay, beta = (
             t.unflatten(-2, (count, -1)) for t in (q, k, v, log_decay, beta)
         )
-        # gamma[i] = p_{0→i}，即论文的 γᵢ。布局 (B, H, N, C, d)
-        # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)， 用于构造文章中 H 三角阵。布局 (B, H, N, C_i, C_j)
-        # query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。布局 (B, H, N, C_i, C_j)
+        # gamma[i] = p_{0→i}，即论文的 γᵢ。布局 (B, heads, N, C, d)
+        # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)， 用于构造文章中 H 三角阵。布局 (B, heads, N, C_i, C_j)
+        # query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。布局 (B, heads, N, C_i, C_j)
         gamma, key_key, query_key, end_keys = self._chunk_coefficients(q, k, log_decay)
+        # end_keys_t 布局 (B, heads, N, d, C)
         end_keys_t = end_keys.transpose(-1, -2)  # 第 j 列是 p_{j→C} ⊙ k_j。
         # 式 (6)。M = (I + H_γ)⁻¹ B，H_γ[i,j] = β_i · key_key[i,j]（j < i），B = diag(β)。
+        #   对应文章中的H下三角阵，这里tril(-1)把对角线置为0，严格对应文章中公式
         h_gamma = beta * key_key.tril(-1)
 
         def apply_m(x):
             # 解 (I + H_γ) Y = B X 即得 M X。unitriangular=True 将对角线按 1 读取，对应公式中的 I。
+            #   h_gamma和unitriangular=True就是等式左边的 (I + H_γ)
+            #   x应该代入公式中的(V - (p_{0→i} ⊙ k_i)ᵀ S_s) 的部分。
+            # 输出形状是 (B, heads, N, C, d)
             return torch.linalg.solve_triangular(
                 h_gamma, beta * x, upper=False, unitriangular=True
             )
 
+        # 块间传递的状态 state (即文章中的 S) 的布局 (B, heads, d, d) -> (B, heads, 1, d, d)
         initial = state.unsqueeze(-3)
         if count == 1:
             # 已知块首状态时，文章中的公式为 $(I_C+H_\gamma)E=BV-B(\Gamma_{\mathrm{pre}}\odot K)S_s$。
-            # 右端第 i 行是 β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]，解 E 的每行是 e_iᵀ。
-            error = apply_m(v - (gamma * k) @ initial)
+            # 右端第 i 行是 β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]，解 E 的每行是误差项 e_iᵀ。
+            error_term = apply_m(v - (gamma * k) @ initial)
             # 式 (8)。S_out = diag(p_{0→C}) S_in + Σ_j (p_{j→C} ⊙ k_j) e_jᵀ。
             next_state = (
-                gamma[..., -1, :, None] * initial + end_keys_t @ error
+                # gamma[..., -1, :, None] 布局成 (B, heads, N, d, 1)， 对应文章中取最后一个
+                gamma[..., -1, :, None] * initial
+                + end_keys_t @ error_term
             ).squeeze(-3)
+            # 这个分支对应原公式，最后再把下一个块状态S转回原来的布局
         else:
             # 式 (7)。一次批量求解得到 U = M V 和 W = M (Γ_pre ⊙ K)。
             u, w = apply_m(torch.cat((v, gamma * k), dim=-1)).split(
@@ -446,10 +464,11 @@ class KimiLinearDeltaAttention(nn.Module):
             transition = torch.diag_embed(gamma[..., -1, :]) - end_keys_t @ w
             update = end_keys_t @ u
             initial, next_state = self._chunk_states(transition, update, initial)
-            error = u - w @ initial
+            error_term = u - w @ initial
 
         # 式 (9)。o_iᵀ = (p_{0→i} ⊙ q_i)ᵀ S_in + Σ_{j≤i} query_key[i,j] e_jᵀ，包含 j = i 的写入。
-        output = (gamma * q) @ initial + query_key @ error
+        #   这里就是按文章中的 o_t 的输出公式计算
+        output = (gamma * q) @ initial + query_key @ error_term
         return output.flatten(-3, -2), next_state
 
     @staticmethod
@@ -473,7 +492,7 @@ class KimiLinearDeltaAttention(nn.Module):
         return initial, next_state
 
     # 逐 token 公式（Kimi Linear 式 1）。S 的布局为 [d_key, d_value]。
-    # D_t = diag(α_t) S_{t-1}，e_t = β_t (v_t - D_tᵀ k_t)。
+    # D_t = diag(α_t) S_{t-1}，误差项 e_t = β_t (v_t - D_tᵀ k_t)，对应 DeltaNet 论文的 error term。
     # S_t = D_t + k_t e_tᵀ，o_t = S_tᵀ q_t。
     # 对一个长度为 C 的块，记 p_{j→i} = ∏_{u=j+1}^{i} α_u，其中 p_{i→i}=1。
     # S_i = diag(p_{0→i}) S_in + Σ_{j≤i} (p_{j→i} ⊙ k_j) e_jᵀ，取 i=C 得到 S_out。
