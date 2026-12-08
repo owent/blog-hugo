@@ -76,11 +76,13 @@ noad: true
 >   * 支持golang版本并且和C++版本互通。
 >   * Linux 下无加密无压缩时单核CPU承载300万+QPS或20Gbps吞吐，带加密时150万+QPS或接近16+Gbps吞吐。同时开加密和压缩时150万+QPS或接近8Gbps吞吐。
 >   * 详细压测报告 <https://github.com/owent/libatbus/blob/main/docs/Benchmark.md>
+>   * (已支持后量子加密算法)
 > * [libatbus-go - 高性能进程间通信和管理(golang版本)](https://github.com/atframework/libatbus-go)
 >   * 跨平台，高性能。和C++版本互通。
 >   * 支持C++版本共享内存/本地内存通道外的所有通道。
 >   * Linux 下无加密无压缩时平均到单核（算上GC开销）CPU承载90万+QPS或12Gbps吞吐，带加密时60万+QPS或接近5+Gbps吞吐。同时开加密和压缩时60万+QPS或接近6Gbps(解压方)/3Gbps(压缩方)吞吐。
 >   * 详细压测报告 <https://github.com/atframework/libatbus-go/blob/main/docs/Benchmark.md>
+>   * (已支持后量子加密算法)
 > * [libatapp - 服务器应用框架(C++版本)](https://github.com/atframework/libatapp)
 >   * 跨平台，高性能。支持Windows、macOS、Linux。
 >   * 集成服务发现。支持多种连接层，支持自定义连接层扩展能力。（腾讯内部版本接入tbuspp作为其中一种扩展通信层，并且可以很容易升级或更换这类组件）
@@ -91,6 +93,7 @@ noad: true
 > * [cmake-toolset - 跨平台构建系统](https://github.com/atframework/cmake-toolset)
 >   * 也用于跨客户端（包括UE、Unity等）、服务器的依赖构建。用于管理客户端、服务器共享模块。
 > * [AtgwInnerCli-CSharp - atgateway的C\#适配](https://github.com/atframework/AtgwInnerCli-CSharp)（纯C客户端API的包装，可用于Unity 3D）
+>   * (已支持后量子加密算法)
 
 * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/), 文档 <https://aicr.atframe.work/>
 * [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/), 文档 <https://llm-usage.atframe.work/>

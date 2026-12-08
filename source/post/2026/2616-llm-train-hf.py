@@ -435,7 +435,7 @@ class KimiLinearDeltaAttention(nn.Module):
         def apply_m(x):
             # 解 (I + H_γ) Y = B X 即得 M X。unitriangular=True 将对角线按 1 读取，对应公式中的 I。
             #   h_gamma和unitriangular=True就是等式左边的 (I + H_γ)
-            #   x应该代入公式中的(V - (p_{0→i} ⊙ k_i)ᵀ S_s) 的部分。
+            #   x应该代入公式中的(V - (p_{0→i} ⊙ k_i)ᵀ S_in) 的部分。
             # 输出形状是 (B, heads, N, C, d)
             return torch.linalg.solve_triangular(
                 h_gamma, beta * x, upper=False, unitriangular=True
@@ -444,7 +444,7 @@ class KimiLinearDeltaAttention(nn.Module):
         # 块间传递的状态 state (即文章中的 S) 的布局 (B, heads, d, d) -> (B, heads, 1, d, d)
         initial = state.unsqueeze(-3)
         if count == 1:
-            # 已知块首状态时，文章中的公式为 $(I_C+H_\gamma)E=BV-B(\Gamma_{\mathrm{pre}}\odot K)S_s$。
+            # 已知块首状态时，文章中的公式为 $(I_C+H_γ)E=BV-B(Γ_pre ⊙ K)S_in$。
             # 右端第 i 行是 β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]，解 E 的每行是误差项 e_iᵀ。
             error_term = apply_m(v - (gamma * k) @ initial)
             # 式 (8)。S_out = diag(p_{0→C}) S_in + Σ_j (p_{j→C} ⊙ k_j) e_jᵀ。
@@ -456,13 +456,22 @@ class KimiLinearDeltaAttention(nn.Module):
             # 这个分支对应原公式，最后再把下一个块状态S转回原来的布局
         else:
             # 式 (7)。一次批量求解得到 U = M V 和 W = M (Γ_pre ⊙ K)。
+            #   令T_γ，和对 T_γ 的三角求解为 (I_C + H_γ) T_γ = B
+            #   那么对于 (I_C + H_γ) Y = B (V - (Γ_pre ⊙ K) S_in )
+            #   所以UW表示: E = Y (V - (Γ_pre ⊙ K) S_in ) = U_γ - W_γ S_in, U_γ = T_γ V , W_γ = T_γ (Γ_pre ⊙ K)
+            # 按照上面的公式，对 T_γ 三角求解x代入单位矩阵即可。下面的计算方式直接把UW的 V 和  (Γ_pre ⊙ K) 直接拼接起来代进去了。算完再split开。按乘法交换律可以省去一次计算。
             u, w = apply_m(torch.cat((v, gamma * k), dim=-1)).split(
                 (v.shape[-1], k.shape[-1]), dim=-1
             )
             # 将 E = U - W S_in 代入式 (8)，得到式 (2)–(3) 的 S_out = P S_in + H。
             # transition 为 P，update 为 H。先求所有块首状态，再并行计算整组的 E 和 O。
+            #   torch.diag_embed(gamma[..., -1, :]) 是取C维度的最后一行，然后最后一维转为对角阵。布局是 (B, heads, N, d, d)
+            #   end_keys_t 已经包含了 p_{j→i} 的部分
+            #   transition 对应文章里的 P
             transition = torch.diag_embed(gamma[..., -1, :]) - end_keys_t @ w
+            # 同理，这里 update 对应文章里的 H
             update = end_keys_t @ u
+            # 代入 S_in 算下一块的状态
             initial, next_state = self._chunk_states(transition, update, initial)
             error_term = u - w @ initial
 
@@ -475,6 +484,7 @@ class KimiLinearDeltaAttention(nn.Module):
     def _chunk_states(transition, update, initial):
         # 向上合并相邻块的状态变换。后块接收前块的输出，所以 P = P_后 P_前，H = P_后 H_前 + H_后。
         levels = []
+        # shape[-3] 是一个group内的多个并行算好的块，这里先用上面的P和H的计算方式递归合并参数
         while transition.shape[-3] > 1:
             left = transition[..., ::2, :, :]
             right = transition[..., 1::2, :, :]
@@ -483,8 +493,11 @@ class KimiLinearDeltaAttention(nn.Module):
             transition = right @ left
             update = right @ left_update + update[..., 1::2, :, :]
 
+        # 最后再递归代入初始的状态 S_in
         # 从组首状态向下求各块的初始状态。左块沿用父节点的初始状态，右块接收左块的末状态。
         next_state = (transition @ initial + update).squeeze(-3)
+        # 原始 S_in 是上一批次的组内最后一个块结束后的状态。
+        # 这里要把 S_in 展开为组内并行的N和输入状态S，方便后面每组都要计算 error_term 和 output。
         for left, left_update in reversed(levels):
             right_initial = left @ initial + left_update
             initial = torch.stack((initial, right_initial), dim=-3).flatten(-4, -3)
