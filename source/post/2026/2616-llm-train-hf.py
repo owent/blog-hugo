@@ -3,7 +3,7 @@
 准备与设备匹配的 PyTorch，再安装本例依赖：
     python -m pip install "transformers[torch]==5.24.0" "datasets==5.2.0"
 
-将本脚本放入训练工作目录，在 dataset 中准备 MiniMind tokenizer 和 JSONL 语料后运行
+将本脚本放入训练工作目录，在 dataset 中准备 MiniMind tokenizer 和 JSONL 语料后运行：
     python 2616-llm-train-hf.py pretrain dataset/pretrain_t2t_mini.jsonl
     python 2616-llm-train-hf.py sft dataset/sft_t2t_mini.jsonl
     python 2616-llm-train-hf.py generate "用一句话解释梯度累积。"
@@ -19,7 +19,7 @@ SFT 按模板处理原始消息，省去教学版随机添加系统提示和移�
     python 2616-llm-train-hf.py pretrain small-text.jsonl --hidden-size 64 --max-length 64 --output out/hybrid
     python 2616-llm-train-hf.py sft small-chat.jsonl --model out/hybrid --output out/hybrid-sft --max-length 64
     python 2616-llm-train-hf.py generate --model out/hybrid-sft "你好"
-KDA 用 PyTorch 实现块内矩阵计算和块间递推。块内衰减张量的大小随块长的平方增长，试验可从短序列开始。
+KDA 用 PyTorch 实现块内矩阵计算和块间递推。块内衰减张量按块长平方增长，且训练反向图会跨全序列保留这些 FP32 中间张量，试验可从短序列开始。
 KDA 递推与分块计算见 Kimi Linear 技术报告第 3 节及附录 B。3∶1 层排列及 NoPE MLA 见第 4 节。
 https://arxiv.org/html/2510.26692v2
 """
@@ -148,7 +148,7 @@ LLM_TRAIN_SETTINGS = LLMTrainConfigureAll(
         moe_num_experts=8,
         moe_num_experts_per_tok=2,
         router_aux_loss_coef=5e-4,
-        # KDA论文中的Decoder Block 按此顺序重复。默认每四层包含三层 KDA 和一层全局 MLA。
+        # KDA 论文中的 Decoder Block 按此顺序重复。默认每四层包含三层 KDA 和一层全局 MLA。
         layer_pattern=("kda", "kda", "kda", "mla"),
         kda_conv_kernel_size=4,
         kda_qk_eps=1e-6,
@@ -212,7 +212,7 @@ class HybridConfig(PreTrainedConfig):
     dense_ffn: bool = False
     mlp_bias: bool = False  # LlamaMLP 的投影配置
     layer_types: list[str] | None = None
-    # 旧版 config.json 只记录了 layer_types。以下缺省值还原旧权重的结构与数值行为。
+    # 为兼容早期导出的 config.json（只记录了 layer_types），以下缺省值还原旧权重的结构与数值行为。
     # 新建模型时由 LLM_TRAIN_SETTINGS 传入实际参数，随模型一起保存。
     kda_conv_kernel_size: int = 4
     kda_qk_eps: float = 1e-6
@@ -222,7 +222,7 @@ class HybridConfig(PreTrainedConfig):
     mla_shared_dim: int | None = None
 
     def __post_init__(self, **kwargs):
-        # 早期的混合模型借用 Mixtral 配置类；这些旧字段从未参与手写层的计算。
+        # 兼容早期借用 Mixtral 配置类导出的检查点；这些旧字段从未参与手写层的计算。
         for name in (
             "num_key_value_heads",
             "rope_parameters",
@@ -232,7 +232,7 @@ class HybridConfig(PreTrainedConfig):
             "router_jitter_noise",
         ):
             kwargs.pop(name, None)
-        # 旧训练检查点会把收集路由分数的临时开关写入配置。现在由本次前向的标签或显式请求决定。
+        # 兼容旧训练检查点写入的临时开关；现在是否收集路由分数由本次前向的标签或显式请求决定。
         kwargs.pop("output_router_logits", None)
         if self.layer_types is None:
             names = {"kda": "linear_attention", "mla": "full_attention"}
@@ -244,7 +244,7 @@ class HybridConfig(PreTrainedConfig):
             pattern = [names[kind] for kind in layers]
             if self.num_hidden_layers % len(pattern):
                 raise ValueError("层数必须是混合注意力周期的整数倍")
-            # layer_pattern 里配置的是比例，实际仍然按 num_hidden_layers 配置的层数
+            # layer_pattern 配置的是层排列周期（顺序与比例），实际总层数仍由 num_hidden_layers 决定。
             self.layer_types = pattern * (self.num_hidden_layers // len(pattern))
         if (
             self.num_attention_heads <= 0
@@ -293,7 +293,7 @@ class KimiLinearDeltaAttention(nn.Module):
             bias=False,
         )
         self.qk_eps = config.kda_qk_eps
-        # 门控衰减矩阵，先降维再升维是为了减少计算量
+        # 门控衰减的低秩投影层，先降维再升维是为了减少计算量。
         self.forget = nn.Sequential(
             nn.Linear(width, self.dim, bias=False), nn.Linear(self.dim, width)
         )
@@ -309,9 +309,9 @@ class KimiLinearDeltaAttention(nn.Module):
     def _short_convolution(self, qkv, valid, history, all_valid):
         # qkv 的布局是 (B, length, 3*width)
         batch, length, _ = qkv.shape
-        # kernel 的布局是 (3*width, kda_conv_kernel_size)，history的布局是 (B, 3*width, kda_conv_kernel_size)
+        # kernel 的布局是 (3*width, kda_conv_kernel_size)
         kernel = self.conv.weight[:, 0].to(qkv.dtype)
-        # history 的布局是 (B, 3*width, kda_conv_kernel_size)
+        # history 的布局是 (B, 3*width, history_size)，其中 history_size = max(1, K - 1)
         kernel_size, history_size = kernel.shape[-1], history.shape[-1]
         # Decode时只有一个token比较简单，直接剔除第一个追加最后一个即可
         if length == 1:
@@ -331,7 +331,7 @@ class KimiLinearDeltaAttention(nn.Module):
             # packed_index 布局 (B, length)
             # 这个packed_index索引就把有效数据放前面，pad放后面了
             packed_index = torch.where(
-                # positions - consumed 表示前面由多少个pad
+                # 在 PAD 分支中，positions - consumed 表示当前位置前面有多少个 PAD
                 valid,
                 consumed - 1,
                 consumed[:, -1:] + positions - consumed,
@@ -345,7 +345,7 @@ class KimiLinearDeltaAttention(nn.Module):
 
         # z[i,c] = Σ_r sequence[i+offset+r,c] · kernel[c,r]。每次只读取一个偏移的切片。
         # K=1 时跳过缓存用的占位槽。低精度乘积在 FP32 中相加。
-        # 这个卷积计算的公式也来自于 DeltaNet 的论文。
+        # 因果深度可分离短卷积；在 Q/K/V 前加短卷积与 SiLU 的结构沿袭自 Mamba / DeltaNet / Kimi Linear 系列。
         offset = history_size + 1 - kernel_size
         accum_dtype = (
             torch.float32 if qkv.dtype in (torch.float16, torch.bfloat16) else qkv.dtype
@@ -362,7 +362,7 @@ class KimiLinearDeltaAttention(nn.Module):
             # 单独复制少量尾部位置，缓存无须持有整段投影。
             return filtered, sequence[:, -history_size:].transpose(1, 2).clone()
 
-        # 如果有遮挡，那么重新把遮挡位置置零
+        # 如果存在 PAD，把压实后的有效结果还原回原始位置，再将 PAD 位置置零
         batch_index = torch.arange(batch, device=qkv.device)[:, None]
         # (consumed - 1).clamp_min(0) 用于把filtered的压实有效token的位置转回成原始位置
         filtered = filtered[batch_index, (consumed - 1).clamp_min(0)].masked_fill(
@@ -374,13 +374,13 @@ class KimiLinearDeltaAttention(nn.Module):
     def _chunk_coefficients(self, q, k, log_decay):
         # 输入的 q, k, log_decay 布局都是 (B, heads, N, C, d)
         positions = torch.arange(q.shape[-2], device=q.device)
-        # earlier 按位置的下三角阵
+        # earlier 为按位置的严格下三角布尔掩码（i > j，不含对角线）
         earlier = positions[:, None] > positions[None, :]
         # 省略批次、头和块编号，块内位置从 1 编号。gamma[i] = p_{0→i}，即论文的 γᵢ。
         gamma = log_decay.cumsum(dim=-2).exp()
         # p_{j→i} = exp(Σ_{j<u≤i} log α_u)，对角线为 1，未来位置 j > i 置零。
         # 直接累加所需区间，避免两个很小的累计保留率相除。
-        # log_between -> (..., C, C, d), 使用 ~earlier 处理过之后，C ,C 部分变上三角阵
+        # log_between -> (..., C, C, d)，用 ~earlier 把对角线及上三角置零后，非零部分仍是严格下三角阵
         log_between = log_decay.unsqueeze(-2).masked_fill(~earlier.unsqueeze(-1), 0)
         between = (
             # 累计起来，构造 p_{j→i} = exp(Σ_{j<u≤i} log α_u)
@@ -392,23 +392,22 @@ class KimiLinearDeltaAttention(nn.Module):
         # k 先变换为              (B, heads, N, 1,   C,   d)
         # 然后和 between 逐元素乘 (B, heads, N, C,   C,   d)
         # decayed_keys 的布局是   (B, heads, N, C_i, C_j, d)
-        # 这里的结果对应文章中 p_{j→i} k_{s+v} 的部分（不是 k_{s+u}）
-        #   这个用在计算 o_{s+u} 时的第二个公式，和用于构造计算 e_{s+u} 时用于三角求解的H_{uv}矩阵
+        # 这里 i 对应文章的 u、j 对应文章的 v，结果即 p_{j→i} ⊙ k_j（对应文章中 (γ_{s+u} ⊘ γ_{s+v}) ⊙ k_{s+v}）
+        #   用在计算 o_{s+u} 的第二个公式，以及构造计算 e_{s+u} 所需的严格下三角阵 H_{uv}
         decayed_keys = between * k.unsqueeze(-3)
 
-        # decayed_keys 的布局是                 (B, heads, N, C_i, C_j, d)
-        # torch.stack((k, q), dim=-1)) 的布局是 (B, heads, N, C,   d,   2) , 这里的k对应文章中的 k_{s+u}
+        # decayed_keys 的布局是                (B, heads, N, C_i, C_j, d)
+        # torch.stack((k, q), dim=-1) 的布局是 (B, heads, N, C,   d,   2)，这里的 k 对应文章中的 k_{s+u}
         # key_key[i,j] = k_iᵀ (p_{j→i} ⊙ k_j)，query_key[i,j] = q_iᵀ (p_{j→i} ⊙ k_j)。
         key_key, query_key = (decayed_keys @ torch.stack((k, q), dim=-1)).unbind(-1)
-        # decayed_keys[..., -1, :, :].contiguous() 取C_i的最后一行，这样C_j每个对应Σ_{v=1}_{u} 中的v
-        #   contiguous()用于复制数据到紧凑布局，并丢掉原始的大中间张量以节省显存
+        # decayed_keys[..., -1, :, :].contiguous() 取块末位置 C_i 的最后一行（i = C），各列对应块末状态 S_{s+C} 中 Σ_{v=1}^{C} 的 Γ_end ⊙ K
+        #   contiguous() 用于复制数据到紧凑布局，并丢掉原始的大中间张量以节省显存
         #   输出的布局是 (B, heads, N, C, d)
         return gamma, key_key, query_key, decayed_keys[..., -1, :, :].contiguous()
 
     def _chunk_group(self, q, k, v, log_decay, beta, state, count):
-        # qkv 布局为 [B,heads,C,dim]。单 token 解码按式 (1) 直接更新状态，省去三角求解。
-        # log_decay 的布局 (B, heads, C, dim)
-        # beta 的布局 (B, heads, C, 1)
+        # q、k、v 和 log_decay 的布局均为 [B, heads, L_group, dim]，beta 为 [B, heads, L_group, 1]（L_group = N*C，尾块时 <= C）。
+        # 单 token 解码按式 (1) 直接更新状态，省去三角求解。
         if q.shape[-2] == 1:
             # D_t = diag(α_t) S_{t-1}，exp(log α_t) 沿 Value 维广播。
             decayed = log_decay.squeeze(-2).exp().unsqueeze(-1) * state
@@ -428,15 +427,15 @@ class KimiLinearDeltaAttention(nn.Module):
         gamma, key_key, query_key, end_keys = self._chunk_coefficients(q, k, log_decay)
         # end_keys_t 布局 (B, heads, N, d, C)
         end_keys_t = end_keys.transpose(-1, -2)  # 第 j 列是 p_{j→C} ⊙ k_j。
-        # 式 (6)。M = (I + H_γ)⁻¹ B，H_γ[i,j] = β_i · key_key[i,j]（j < i），B = diag(β)。
-        #   对应文章中的H下三角阵，这里tril(-1)把对角线置为0，严格对应文章中公式
+        # 式 (6)。M = (I + H_γ)⁻¹ B（即文章中的 T_γ），H_γ[i,j] = β_i · key_key[i,j]（j < i），B = diag(β)。
+        #   对应文章中的 H 下三角阵，这里 tril(-1) 把对角线置为 0，严格对应文章中公式
         h_gamma = beta * key_key.tril(-1)
 
         def apply_m(x):
-            # 解 (I + H_γ) Y = B X 即得 M X。unitriangular=True 将对角线按 1 读取，对应公式中的 I。
-            #   h_gamma和unitriangular=True就是等式左边的 (I + H_γ)
-            #   x应该代入公式中的(V - (p_{0→i} ⊙ k_i)ᵀ S_in) 的部分。
-            # 输出形状是 (B, heads, N, C, d)
+            # 解 (I + H_γ) Y = B X 即得 M X（即 T_γ X）。unitriangular=True 将对角线按 1 读取，对应公式中的 I。
+            #   h_gamma 与 unitriangular=True 组成等式左边的 (I + H_γ)；
+            #   count == 1 时 X 为 V - (Γ_pre ⊙ K) S_in，count > 1 时 X 为拼接的 [V, Γ_pre ⊙ K]。
+            # 输出形状是 (B, heads, N, C, x.shape[-1])
             return torch.linalg.solve_triangular(
                 h_gamma, beta * x, upper=False, unitriangular=True
             )
@@ -444,29 +443,29 @@ class KimiLinearDeltaAttention(nn.Module):
         # 块间传递的状态 state (即文章中的 S) 的布局 (B, heads, d, d) -> (B, heads, 1, d, d)
         initial = state.unsqueeze(-3)
         if count == 1:
-            # 已知块首状态时，文章中的公式为 $(I_C+H_γ)E=BV-B(Γ_pre ⊙ K)S_in$。
+            # 已知块首状态时，文章中的公式为 (I_C + H_γ) E = B V - B (Γ_pre ⊙ K) S_in。
             # 右端第 i 行是 β_i [v_iᵀ - (p_{0→i} ⊙ k_i)ᵀ S_in]，解 E 的每行是误差项 e_iᵀ。
             error_term = apply_m(v - (gamma * k) @ initial)
             # 式 (8)。S_out = diag(p_{0→C}) S_in + Σ_j (p_{j→C} ⊙ k_j) e_jᵀ。
             next_state = (
-                # gamma[..., -1, :, None] 布局成 (B, heads, N, d, 1)， 对应文章中取最后一个
+                # gamma[..., -1, :, None] 布局为 (B, heads, 1, d, 1)，取块末累计衰减 γ_{s+C}，沿 Value 维广播等价于左乘 Diag(γ_{s+C})
                 gamma[..., -1, :, None] * initial
                 + end_keys_t @ error_term
             ).squeeze(-3)
-            # 这个分支对应原公式，最后再把下一个块状态S转回原来的布局
+            # 这个分支对应原公式，最后再把下一个块状态 S 转回原来的布局
         else:
-            # 式 (7)。一次批量求解得到 U = M V 和 W = M (Γ_pre ⊙ K)。
-            #   令T_γ，和对 T_γ 的三角求解为 (I_C + H_γ) T_γ = B
-            #   那么对于 (I_C + H_γ) Y = B (V - (Γ_pre ⊙ K) S_in )
-            #   所以UW表示: E = Y (V - (Γ_pre ⊙ K) S_in ) = U_γ - W_γ S_in, U_γ = T_γ V , W_γ = T_γ (Γ_pre ⊙ K)
-            # 按照上面的公式，对 T_γ 三角求解x代入单位矩阵即可。下面的计算方式直接把UW的 V 和  (Γ_pre ⊙ K) 直接拼接起来代进去了。算完再split开。按乘法交换律可以省去一次计算。
+            # 式 (7)。一次批量求解得到 U_γ = T_γ V 和 W_γ = T_γ (Γ_pre ⊙ K)（其中 T_γ 即上面的 M）。
+            #   由 (I_C + H_γ) T_γ = B 和 (I_C + H_γ) E = B (V - (Γ_pre ⊙ K) S_in)，
+            #   按 WY 表示可得 E = T_γ (V - (Γ_pre ⊙ K) S_in) = U_γ - W_γ S_in。
+            # 若先显式求 T_γ，需将单位矩阵代入三角求解再分别右乘 V 和 Γ_pre ⊙ K；
+            # 这里利用线性算子的分块性质，把 V 和 Γ_pre ⊙ K 沿最后一维拼成 [V, Γ_pre ⊙ K] 一次求解再 split，省去显式求 T_γ 或两次三角求解。
             u, w = apply_m(torch.cat((v, gamma * k), dim=-1)).split(
                 (v.shape[-1], k.shape[-1]), dim=-1
             )
             # 将 E = U - W S_in 代入式 (8)，得到式 (2)–(3) 的 S_out = P S_in + H。
             # transition 为 P，update 为 H。先求所有块首状态，再并行计算整组的 E 和 O。
-            #   torch.diag_embed(gamma[..., -1, :]) 是取C维度的最后一行，然后最后一维转为对角阵。布局是 (B, heads, N, d, d)
-            #   end_keys_t 已经包含了 p_{j→i} 的部分
+            #   torch.diag_embed(gamma[..., -1, :]) 取 C 维度的最后一行，再将最后一维转为对角阵。布局是 (B, heads, N, d, d)
+            #   end_keys_t 已经包含了到块末的衰减 p_{j→C}
             #   transition 对应文章里的 P
             transition = torch.diag_embed(gamma[..., -1, :]) - end_keys_t @ w
             # 同理，这里 update 对应文章里的 H
@@ -484,7 +483,7 @@ class KimiLinearDeltaAttention(nn.Module):
     def _chunk_states(transition, update, initial):
         # 向上合并相邻块的状态变换。后块接收前块的输出，所以 P = P_后 P_前，H = P_后 H_前 + H_后。
         levels = []
-        # shape[-3] 是一个group内的多个并行算好的块，这里先用上面的P和H的计算方式递归合并参数
+        # shape[-3] 是一个 group 内并行算好的 N 个块，这里先按上面的 P、H 规则逐层（树形）合并参数
         while transition.shape[-3] > 1:
             left = transition[..., ::2, :, :]
             right = transition[..., 1::2, :, :]
@@ -493,11 +492,11 @@ class KimiLinearDeltaAttention(nn.Module):
             transition = right @ left
             update = right @ left_update + update[..., 1::2, :, :]
 
-        # 最后再递归代入初始的状态 S_in
+        # 最后再逐层向下递推代入初始状态 S_in
         # 从组首状态向下求各块的初始状态。左块沿用父节点的初始状态，右块接收左块的末状态。
         next_state = (transition @ initial + update).squeeze(-3)
-        # 原始 S_in 是上一批次的组内最后一个块结束后的状态。
-        # 这里要把 S_in 展开为组内并行的N和输入状态S，方便后面每组都要计算 error_term 和 output。
+        # 原始 S_in 是上一组（group）最后一个块结束后的状态。
+        # 这里从组首状态向下算出组内全部 N 个块各自的初始状态 S，方便后面每块并行计算 error_term 和 output。
         for left, left_update in reversed(levels):
             right_initial = left @ initial + left_update
             initial = torch.stack((initial, right_initial), dim=-3).flatten(-4, -3)
@@ -518,16 +517,16 @@ class KimiLinearDeltaAttention(nn.Module):
         length = x.shape[1]
         valid = attention_mask[:, -length:]
         all_valid = length > 1 and bool(valid.all())
-        # 对应下面 update_conv_state ，每次更新都是拼接增量数据，会越来越长。
+        # 对应下面 update_conv_state，只保留最近 history_size = max(1, K - 1) 个位置的定长滚动窗口（不会随序列增长）。
         history = cache.get_conv_state(self.layer_idx) if cache is not None else None
-        # state对应论文里的 S 状态，布局为 (batch, heads, head_dim, head_dim)
-        # 对应下面 update_recurrent_state ，每次更新覆盖数据。长度稳定。
+        # state 对应论文里的 S 状态，布局为 (batch, heads, head_dim, head_dim)
+        # 对应下面 update_recurrent_state，每次更新覆盖数据，尺寸固定。
         state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
         # 这里有个优化。先参考计算过程的公式
         # - 计算状态: S_i = diag(p_{0→i}) S_in + Σ_{j≤i} (p_{j→i} ⊙ k_j) e_jᵀ
         # - 对 e 做三角求解: e_i + β_i Σ_{j<i} [k_iᵀ (p_{j→i} ⊙ k_j)] e_j = β_i [v_i - S_inᵀ (p_{0→i} ⊙ k_i)]
-        # 这里可以先不管S_in，提前先并发计算 diag(p_{0→i}), β_i Σ_{j<i} [k_iᵀ (p_{j→i} ⊙ k_j)] 以及三角求解的部分。最后再代入 S_in。
-        # tile决定一次计算 Q/K/V投影和短卷积 的批次，比group尺寸更大是为了减少算子启动次数，方便按GPU的规格调整以便更充分利用硬件。
+        # 这里可以先不管 S_in，提前并行计算 diag(p_{0→i})、严格下三角系数阵 H_γ（元素为 β_i k_iᵀ (p_{j→i} ⊙ k_j)，j < i）以及 U_γ、W_γ，最后再递推代入 S_in。
+        # tile_size 决定长序列推理（无梯度）时一次做 Q/K/V 投影与短卷积的序列分段长度，比 group 更大是为了减少算子启动次数，同时控制长序列 prefill 的峰值显存。
         tile_size = (
             self._groups_per_prefill_tile * self._chunks_per_group * self._chunk_size
         )
@@ -563,9 +562,9 @@ class KimiLinearDeltaAttention(nn.Module):
         qkv = self.qkv(x)
         # 每个头一个写入强度 β，每个 Key 分量一个保留率 α。沿 Value 维广播 α 即可逐行衰减 S。
         # log α_t = -exp(log_rate) · softplus(forget(x_t))，β_t = sigmoid(write(x_t))。
-        # α_t: KDA的逐 Key 通道衰减用的是 Mamba2/GDN 的公式，而不是原版GLA的公式（log α = −exp(A_log) · softplus(f + dt_bias)）
-        #   在log通道下计算以避免溢出
-        # β_t: 每头一个标量的学习率相关的衰减。同DeltaNet
+        # α_t: KDA 的逐 Key 通道衰减采用 Mamba2/GDN 的公式（log α = −exp(A_log) · softplus(f + dt_bias)），而非原版 GLA 的 logsigmoid/τ 公式。
+        #   在对数空间（log 域）计算累计衰减，避免连乘下溢。
+        # β_t: 每头一个标量的写入强度 / Delta 更新步长（学习率），同 DeltaNet。
         shape = (batch, length, self.heads, self.dim)
         log_decay = (
             -F.softplus(self.forget(x).reshape(shape).float())
@@ -574,7 +573,7 @@ class KimiLinearDeltaAttention(nn.Module):
         beta = self.write(x).float().sigmoid().unsqueeze(-1)
         if history is None:
             # 通常只存下次还会用到的 K−1 项。K=1 时保留一个槽位供 DynamicCache 标记状态已初始化。
-            # 布局 (B, KQV宽度, K)
+            # 布局 (B, 3*width, history_size)，其中 history_size = max(1, K - 1)
             history = qkv.new_zeros(
                 batch, 3 * width, max(1, self.conv.kernel_size[0] - 1)
             )
@@ -583,7 +582,7 @@ class KimiLinearDeltaAttention(nn.Module):
                 batch, self.heads, self.dim, self.dim, dtype=torch.float32
             )
 
-        # 短卷积，让QKV携带部分前文token的信息，而不是只关注最后一个token
+        # 短卷积，让每个位置的 Q/K/V 融合局部窗口内前 K−1 个 token 的信息，而不只依赖当前单个 token
         filtered, history = self._short_convolution(qkv, valid, history, all_valid)
         # 完了再进激活函数
         qkv_by_head = F.silu(filtered.float()).reshape(
@@ -611,7 +610,7 @@ class KimiLinearDeltaAttention(nn.Module):
         with torch.autocast(device_type=x.device.type, enabled=False):
             start = 0
             chunk_size = self._chunk_size
-            # 块间采用递归式
+            # 块间按组依次递推（组内多块做树形并行扫描）
             while start < length:
                 # 树形合并每次取 2 的幂个完整块，最后不足 C 个 token 时单独作为一块。
                 full_chunks = min(
@@ -687,7 +686,7 @@ class MultiHeadLatentAttention(nn.Module):
                 v_row.index_select(-2, indices),
                 is_causal=True,
             )[..., : self.dim]
-            # active的布局是 (1, heads, total, dim), 先用和active相同的设备创建全零张量。然后按索引copy active的值
+            # active 的布局是 (1, heads, len(indices), dim)，先在同设备上创建全零张量，再按索引拷回有效位置
             outputs.append(
                 active.new_zeros((1, self.heads, length, self.dim)).index_copy(
                     -2, indices, active
@@ -735,10 +734,10 @@ class MultiHeadLatentAttention(nn.Module):
             ).float()
             scores = scores.reshape(batch, self.heads, end - start, total) * scale
             # 本次 Query 对齐历史末尾，位置 i 可读到 i 自己和之前的所有有效 Key。
-            # 取当前计算块的位置序列, S = total - length, current -> [S, S + 1, S + 2, ..., S + end - 1]
+            # 取当前计算块的位置序列，设 S = total - length，则 current -> [S + start, S + start + 1, ..., S + end - 1]
             current = positions[total - length + start : total - length + end]
-            # current[:, None] 是把 current 排成一列 [[S], [S + 1], ..., [S + end - 1]]
-            # positions <= current[:, None] 会执行右对齐再产生因果mask矩阵,然后执行 [None, None, :, :] 把布局变为 (1, 1, end - start, total)
+            # current[:, None] 把 current 排成一列 [[S + start], [S + start + 1], ..., [S + end - 1]]
+            # positions <= current[:, None] 通过广播比较生成 (end - start, total) 因果掩码，再经 [None, None, :, :] 变为 (1, 1, end - start, total)
             # 传入的mask布局为 (B, total), 然后变为 (B, 1, 1, total) 后和上面与操作，去除padding
             # 最终 allowed 布局为 (B, 1, end - start, total)
             allowed = (positions <= current[:, None])[None, None, :, :] & mask[
@@ -750,7 +749,7 @@ class MultiHeadLatentAttention(nn.Module):
             weights = scores.softmax(-1).masked_fill(~allowed, 0).to(latent.dtype)
             # 把头和 Query 位置合并成一维后对潜向量加权求和，再拆回 (B, heads, end - start, rank) 的上下文。
             # weights.flatten(1, 2) 后布局是 (B, heads * (end - start), total)
-            # V矩阵=V W_v。这里先聚合潜向量，再投影一次：Σ_j a_j(W_V c_j) = W_V (Σ_j a_j c_j) 。这就省掉了为每个历史 token 单独重建 Value 的计算。
+            # V = C W_Vᵀ。这里先聚合潜向量，再投影一次：Σ_j a_j(W_V c_j) = W_V (Σ_j a_j c_j)，省掉了为每个历史 token 单独重建 Value 的计算。
             context = (weights.flatten(1, 2) @ latent).reshape(
                 batch, self.heads, end - start, self.rank
             )
@@ -761,15 +760,15 @@ class MultiHeadLatentAttention(nn.Module):
 
     def forward(self, x, attention_mask, cache):
         batch, length, width = x.shape
-        # 同样，先 (B, total, heads, dim + shared_dim) → (B, heads, total, dim + shared_dim) ，方便后面每头单独计算
+        # 同样，先 (B, length, heads, dim + shared_dim) → (B, heads, length, dim + shared_dim)，方便后面每头单独计算
         q = self.q(x).reshape(batch, length, self.heads, -1).transpose(1, 2)
         # W_down·x 切成潜向量和共享 Key。c=RMSNorm(潜向量)，s 是所有头共用且不做位置旋转的 Key。
         latent, shared = self.down(x).split((self.rank, self.shared_dim), dim=-1)
         # RMS 的平方和用 FP32 计算，缓存按投影的 dtype 存放。添加的单头维度供所有头共享。
         latent = self.norm(latent.float()).to(latent.dtype).unsqueeze(1)
         shared = shared.unsqueeze(1)
-        # 此时 latent 布局 (B, 1, total, rank), shared 布局 (B, 1, total, shared_dim)
-        # rank默认值 2*dim, shared_dim默认值 dim/2
+        # 此时（写入缓存前）latent 布局 (B, 1, length, rank)，shared 布局 (B, 1, length, shared_dim)
+        # rank 默认值 2*dim，shared_dim 默认值 dim // 2
         if cache is not None:
             # 每个位置缓存一份潜向量和共享 Key，共 rank + shared_dim 个元素。
             latent, shared = cache.update(latent, shared, self.layer_idx)
@@ -841,7 +840,7 @@ class HybridForCausalLM(PreTrainedModel, GenerationMixin):
         super()._init_weights(module)
         # 这两种 Mixtral 模块把多个权重放在裸 Parameter 中，使用与基线相同的初始化。
         if isinstance(module, MixtralExperts):
-            # 这里和之前的流程略有不同，这里只配置一个矩阵gate_up_proj。因为gate和up的参数都是x，实际计算时 gate 和 up 可以通过以下方式得出
+            # 这里和之前的流程略有不同，只配置了一个合并矩阵 gate_up_proj。因为 gate 和 up 的输入都是 x，实际计算时 gate 和 up 可以通过以下方式得出
             # gate, up = nn.functional.linear(x, gate_up_proj[expert_idx]).chunk(2, dim=-1)
             # y = nn.functional.linear(act_fn(gate) * up, down_proj[expert_idx])
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
@@ -901,14 +900,14 @@ class HybridForCausalLM(PreTrainedModel, GenerationMixin):
         logits = self.lm_head(self.norm(x[:, positions]))
         aux = loss = None
         if router_logits:
-            # M 是所有层的非 PAD 位置数。f_e=专家 e 入选 Top-k 的次数/M，p̄_e 是其平均路由概率。
+            # M 是所有 MoE 层合计的非 PAD 位置总数。f_e=专家 e 入选 Top-k 的次数/M，p̄_e 是其平均路由概率。
             # 辅助损失 A_i=E·Σ_e(f_e·p̄_e)。路由均衡时 A_i=k，默认 E=8、k=2，乘系数 0.0005 后为 0.001。
-            # load_balancing_loss_func是transformers库的内置实现
+            # load_balancing_loss_func 是 transformers 库的内置实现
             aux = load_balancing_loss_func(
                 tuple(router_logits),
                 self.config.num_local_experts,
-                # 同样著需要关注本次新增的length个token即可。
                 self.config.num_experts_per_tok,
+                # 同样只需要关注本次新增的 length 个 token 即可。
                 mask[:, -length:],
             )
         if labels is not None:
@@ -1188,7 +1187,7 @@ def train(args):
     # AdamW 对需要衰减的参数按 θ ← (1−η·weight_decay)θ − η·m̂/(√v̂+ε_opt) 更新。
     # m̂、v̂ 是裁剪后梯度的一阶矩和二阶原始矩经偏差修正后的估计。随后推进学习率并清空梯度。
     trainer.train(resume_from_checkpoint=checkpoint)
-    # 6. 导出供下一阶段或推理加载的模型、配置和 tokenizer。旧训练检查点可能把缓存默认值保存为 False。
+    # 6. 导出供下一阶段或推理加载的模型、配置和 tokenizer（兼容旧训练检查点将缓存默认值保存为 False 的情况）。
     model.config.use_cache = True
     trainer.save_model()
 
