@@ -38,7 +38,7 @@ noChmod: false
 # Don't sync modification time of files
 noTimes: false
 pagination:
-  pagerSize: 20
+  pagerSize: 32
   path: "page"
 permalinks:
   post: /:year/:contentbasename
@@ -78,8 +78,8 @@ ignoreFiles:
 
 security:
   allowContent:
-    - '^text/html$'
-    - '^text/markdown$'
+    - "^text/html$"
+    - "^text/markdown$"
 
 # custom options
 
@@ -309,13 +309,13 @@ markup:
           inline:
             - - '\('
               - '\)'
-            - - '$'
-              - '$'
+            - - "$"
+              - "$"
           block:
             - - '\['
               - '\]'
-            - - '$$'
-              - '$$'
+            - - "$$"
+              - "$$"
         enable: true
       strikethrough: true
       table: true
