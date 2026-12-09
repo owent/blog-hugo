@@ -91,10 +91,10 @@ noad: true
 > * [AtgwInnerCli-CSharp - atgateway的C\#适配](https://github.com/atframework/AtgwInnerCli-CSharp)（纯C客户端API的包装，可用于Unity 3D）
 >   * (已支持后量子加密算法)
 
-* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/), 文档 <https://aicr.atframe.work/>
+* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)\(Vide Coding\), 文档 <https://aicr.atframe.work/>
   * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
   * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
-* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/), 文档 <https://llm-usage.atframe.work/>
+* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)\(Vide Coding\), 文档 <https://llm-usage.atframe.work/>
 * 高性能、跨平台C++协程框架: [libcopp][1] 。支持传统有栈协程和C++20无栈协程。提供同一设计模式抽象。
 * Redis高可用解决方案:  [hiredis-happ](https://github.com/owent/hiredis-happ)\(支持redis cluster集群，支持自动重试、断线重连、按需连接\)
 * Excel转表工具集（Excel -&gt; Protobuf、Lua、Msgpack、Json、Xml\Javascript、UnrealEngine DataTable）: <https://github.com/xresloader>
