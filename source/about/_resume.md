@@ -16,7 +16,7 @@ noad: true
 * Github-主站: <https://github.com/owent>
 * Github-【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
-* 高性能、全异步、跨平台、去中心化游戏服务器框架\([atframework](https://atframe.work/)\): 
+* 高性能、全异步、跨平台、去中心化游戏服务器框架\( [atframework](https://atframe.work/) \): 
   * 开源地址: <https://github.com/atframework>, 文档: <https://atframe.work/>
   * 现代化C++框架，支持覆盖C++14到C++26。跨编译器Clang、GCC、MSVC支持，跨平台Linux、macOS、Windows支持。
   * 深度集成可观测性，以及基于可观测性的HPA。可以和K8S HPAv2打通并提供 **通用且高度可定制化的有状态服务的HPA解决方案** 。
@@ -31,6 +31,7 @@ noad: true
   * 提供面向Client的网关服务(atgateway)和用于服务流量治理的atproxy服务。
     * 支持包含全球同服时的多级代理方案，利用便宜的公网链路降低成本的方案等。
     * 分别实现UE通过客户端链路和通过UE DS链路和服务器打通的方案。
+    * (已支持后量子加密算法)
   * 设计并实现多种去中性化的分布式系统解决方案，包含:
     * **对象路由系统**（业务层关注对象和action，消息路由、重试、路由表刷新和生命周期交给框架层处理）
     * 用户对象的多写单读的异步执行队列
@@ -89,7 +90,6 @@ noad: true
 > * [cmake-toolset - 跨平台构建系统](https://github.com/atframework/cmake-toolset)
 >   * 也用于跨客户端（包括UE、Unity等）、服务器的依赖构建。用于管理客户端、服务器共享模块。
 > * [AtgwInnerCli-CSharp - atgateway的C\#适配](https://github.com/atframework/AtgwInnerCli-CSharp)（纯C客户端API的包装，可用于Unity 3D）
->   * (已支持后量子加密算法)
 
 * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)\(Vide Coding\), 文档 <https://aicr.atframe.work/>
   * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
@@ -168,8 +168,8 @@ noad: true
 
 * 灰境行者(Maple项目组) - UE - PC,搜打撤 - 服务端研发,专家工程师
 * Dungeonborne(TGF项目组) - UE - PC,搜打撤 - 海外版本服务端核心框架和系统研发，国内版本服务端主程
-* 云观（可观测性标准和工具）OTeam - PMC成员(Project Management Committees,开源项目管理委员会)
-* 分布式事务TDXA OTeam - PMC成员(Project Management Committees,开源项目管理委员会)
+* 云观（可观测性标准和工具）OTeam - PMC(Project Management Committees,开源项目管理委员会)
+* 分布式事务TDXA OTeam - PMC(Project Management Committees,开源项目管理委员会)
 * Pix - UE - PC+手机,大乱斗 - 服务端主程
 * 《钢之炼金术师》 - 手游
 * 《疯狂动物城》 - 手游 - 三消+养成
