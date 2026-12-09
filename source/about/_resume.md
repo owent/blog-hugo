@@ -173,7 +173,7 @@ noad: true
 ## 2017年09月 — 2025年08月：腾讯科技（上海）有限公司
 
 * 灰境行者(Maple项目组) - UE - PC,搜打撤 - 服务端研发,专家工程师
-* Dungeonborne(TGF项目组) - UE - PC,搜打撤 - 服务端主程
+* Dungeonborne(TGF项目组) - UE - PC,搜打撤 - 海外版本服务端核心框架和系统研发，国内版本服务端主程
 * 云观（可观测性标准和工具）OTeam - PMC成员(Project Management Committees,开源项目管理委员会)
 * 分布式事务TDXA OTeam - PMC成员(Project Management Committees,开源项目管理委员会)
 * Pix - UE - PC+手机,大乱斗 - 服务端主程
