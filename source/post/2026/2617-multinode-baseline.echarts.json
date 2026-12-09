@@ -1,0 +1,392 @@
+{
+  "baseOption": {
+    "aria": {
+      "enabled": true,
+      "label": {
+        "description": "libatbus-go 在 Linux TCP 无加密无压缩、收发绑核下 2、10、100 和 1000 节点的聚合 QPS 与聚合吞吐量。"
+      }
+    },
+    "animation": false,
+    "legend": {
+      "bottom": 6,
+      "itemWidth": 18,
+      "itemGap": 12,
+      "textStyle": {
+        "fontSize": 11
+      }
+    },
+    "tooltip": {
+      "trigger": "axis",
+      "confine": true
+    },
+    "axisPointer": {
+      "link": [
+        {
+          "xAxisIndex": "all"
+        }
+      ]
+    },
+    "grid": [
+      {
+        "left": 74,
+        "right": 28,
+        "top": 30,
+        "bottom": "58%"
+      },
+      {
+        "left": 74,
+        "right": 28,
+        "top": "52%",
+        "bottom": 54
+      }
+    ],
+    "xAxis": [
+      {
+        "gridIndex": 0,
+        "type": "category",
+        "boundaryGap": false,
+        "data": [
+          "200 B",
+          "256 B",
+          "1 KB",
+          "8 KB",
+          "32 KB",
+          "300 KB"
+        ],
+        "axisLabel": {
+          "interval": 0,
+          "show": false
+        }
+      },
+      {
+        "gridIndex": 1,
+        "type": "category",
+        "boundaryGap": false,
+        "data": [
+          "200 B",
+          "256 B",
+          "1 KB",
+          "8 KB",
+          "32 KB",
+          "300 KB"
+        ],
+        "axisLabel": {
+          "interval": 0,
+          "show": true
+        }
+      }
+    ],
+    "yAxis": [
+      {
+        "gridIndex": 0,
+        "name": "聚合 QPS（条/s，对数）",
+        "type": "log",
+        "min": 1000,
+        "max": 10000000
+      },
+      {
+        "gridIndex": 1,
+        "name": "聚合吞吐量（MB/s）",
+        "type": "value",
+        "min": 0
+      }
+    ],
+    "series": [
+      {
+        "name": "2 节点（1 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          894811,
+          847153,
+          552142,
+          149319,
+          51240,
+          7052
+        ],
+        "symbol": "emptyCircle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dotted",
+          "color": "#75889d"
+        },
+        "itemStyle": {
+          "color": "#75889d"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "10 节点（9 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          1407605,
+          1376195,
+          1101568,
+          349441,
+          94108,
+          10297
+        ],
+        "symbol": "rect",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dashed",
+          "color": "#399886"
+        },
+        "itemStyle": {
+          "color": "#399886"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "100 节点（99 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          1208568,
+          1170267,
+          988407,
+          304635,
+          81261,
+          9615
+        ],
+        "symbol": "triangle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": [
+            6,
+            3,
+            2,
+            3
+          ],
+          "color": "#6c79b8"
+        },
+        "itemStyle": {
+          "color": "#6c79b8"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "1000 节点（999 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          1142315,
+          1138600,
+          888589,
+          223665,
+          65697,
+          8486
+        ],
+        "symbol": "circle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2.5,
+          "type": "solid",
+          "color": "#267a93"
+        },
+        "itemStyle": {
+          "color": "#267a93"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "2 节点（1 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          170.7,
+          206.8,
+          539.2,
+          1166.6,
+          1601.2,
+          2066
+        ],
+        "symbol": "emptyCircle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dotted",
+          "color": "#75889d"
+        },
+        "itemStyle": {
+          "color": "#75889d"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "10 节点（9 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          268.5,
+          336,
+          1075.8,
+          2730,
+          2940.9,
+          3016.6
+        ],
+        "symbol": "rect",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dashed",
+          "color": "#399886"
+        },
+        "itemStyle": {
+          "color": "#399886"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "100 节点（99 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          230.5,
+          285.7,
+          965.2,
+          2380,
+          2539.4,
+          2816.8
+        ],
+        "symbol": "triangle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": [
+            6,
+            3,
+            2,
+            3
+          ],
+          "color": "#6c79b8"
+        },
+        "itemStyle": {
+          "color": "#6c79b8"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "1000 节点（999 发 1 收）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          217.9,
+          278,
+          867.8,
+          1747.4,
+          2053,
+          2486.3
+        ],
+        "symbol": "circle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2.5,
+          "type": "solid",
+          "color": "#267a93"
+        },
+        "itemStyle": {
+          "color": "#267a93"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      }
+    ]
+  },
+  "media": [
+    {
+      "query": {
+        "maxWidth": 460
+      },
+      "option": {
+        "grid": [
+          {
+            "left": 60,
+            "right": 18,
+            "top": 30,
+            "bottom": "59%"
+          },
+          {
+            "left": 60,
+            "right": 18,
+            "top": "52%",
+            "bottom": 72
+          }
+        ],
+        "xAxis": [
+          {
+            "axisLabel": {
+              "rotate": 25,
+              "fontSize": 10
+            }
+          },
+          {
+            "axisLabel": {
+              "rotate": 25,
+              "fontSize": 10
+            }
+          }
+        ]
+      }
+    },
+    {
+      "option": {
+        "grid": [
+          {
+            "left": 74,
+            "right": 28,
+            "top": 30,
+            "bottom": "58%"
+          },
+          {
+            "left": 74,
+            "right": 28,
+            "top": "52%",
+            "bottom": 54
+          }
+        ],
+        "xAxis": [
+          {
+            "axisLabel": {
+              "rotate": 0,
+              "fontSize": 12
+            }
+          },
+          {
+            "axisLabel": {
+              "rotate": 0,
+              "fontSize": 12
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
