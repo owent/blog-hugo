@@ -11,12 +11,23 @@ noad: true
 | 性别： 男                 | E-Mail\(主\): [admin@owent.net](mailto:admin@owent.net)         |
 | Blog: <https://owent.net> | E-Mail\(备\): [owt5008137@live.com](mailto:owt5008137@live.com) |
 
+# 简介
+
+前腾讯T12专家工程师、15年+游戏研发经验（深耕游戏服务端研发以及客户端跨平台中间件）、10年+研发团队管理经验、一直处于一线研发主力、多个项目的服务器主程序、多款上线游戏的完整研发运营经验。多次以技术负责人的职责合伙创业，有超强的抗压能力和团队组织协作能力。
+长期保持对技术的热爱，并深度钻研各类前沿技术，探索在业务实践上的可能性。
+
+> 近期看完了大预言模型从基础原理一路到Kimi K3注意力的论文，并手搓了标准注意力和Kimi K3注意力（KDA:MLA 3:1）的训练和推理流程代码。
+
 # 主要成果
 
 * Github-主站: <https://github.com/owent>
 * Github-【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
-* 高性能、全异步、跨平台、去中心化游戏服务器框架\( [atframework](https://atframe.work/) \): 
+* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)（Vide Coding）, 文档 <https://aicr.atframe.work/>
+  * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
+  * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
+* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)（Vide Coding）, 文档 <https://llm-usage.atframe.work/>
+* **高性能、全异步、跨平台、去中心化游戏服务器框架**（ [atframework](https://atframe.work/) ）: 
   * 开源地址: <https://github.com/atframework>, 文档: <https://atframe.work/>
   * 现代化C++框架，支持覆盖C++14到C++26。跨编译器Clang、GCC、MSVC支持，跨平台Linux、macOS、Windows支持。
   * 深度集成可观测性，以及基于可观测性的HPA。可以和K8S HPAv2打通并提供 **通用且高度可定制化的有状态服务的HPA解决方案** 。
@@ -36,7 +47,7 @@ noad: true
     * **对象路由系统**（业务层关注对象和action，消息路由、重试、路由表刷新和生命周期交给框架层处理）
     * 用户对象的多写单读的异步执行队列
     * 通用的 **分布式事务解决方案**
-      * 抽象事物管理和底层机制，共享 **协调者服务**， 设计定制化机制以适用于任意业务数据类型和支持业务层定制化。
+      * 抽象事物管理和底层机制，共享协调者服务， 设计定制化机制以适用于任意业务数据类型和支持业务层定制化。
       * 支持TCC和best-effort模型
       * 支持按业务特性配置性能和一致性取舍（默认Wound-wait，fallback wait-die冲突处理模型，支持Read Your Writes可见性等）
     * 支持海量通道的 **分布式消息队列系统**
@@ -53,7 +64,7 @@ noad: true
     * 包含多种策略的个性化推荐（热销、近期热度高、帮玩家凑套装、帮玩家凑同品质全套装备等）。
     * 订单管理服务、搜索服务、商品索引服务、订单撮合服务、动态价格计算都有主从角色、聚合计算、自动容灾以及用于平行扩容的Sharding设计。
     * 搜索服务和商品索引服务包含只读副本以及相应的同步机制以降低写节点压力。（之前游戏中所有的掉落物都会查询交易行以获得市场化估值）
-  * 维护管理团队共享的AI agent提示词工程（包含一些探索性实验性质优化）
+  * **维护管理团队共享的AI agent提示词工程（包含一些探索性实验性质优化）**
     * 包括基础Agent规则、skills优化。以及一些优化工具的集成（比如tgrep、codegraph这类通过搜索引擎技术或RAG技术减少token消耗的方案尝试）
   * 同款golang版本框架 <https://github.com/atframework/atsf4g-go>
     * ***目前应用框架层能力未全部完成，可观测性和一些分布式系统的生态建设也落后于C++版本***
@@ -62,7 +73,7 @@ noad: true
       * 针对golang内置的线程池和协程机制，设计了一个 ActorExecutor 和抢令牌模型。允许多个 ActorExecutor 之间在多个线程上并发执行，对单个 ActorExecutor 而言保证同时只有一个线程在运行，且支持多任务并行（RPC的IO期间让出令牌给其他协程任务）。
     * 除构建系统外，业务开发工具链也是和C++同款，包括模板引擎、导表工具等等。
 
-> * [Utility库](https://github.com/atframework/atframe_utils)
+> * [C++ Utility库](https://github.com/atframework/atframe_utils)
 > * [libatbus - 高性能进程间通信和管理(C++版本)](https://github.com/atframework/libatbus)
 >   * 跨平台，高性能。支持Windows、macOS、Linux。
 >   * 动态拓扑，适用于策略路由，动态拓扑和上云时动态切换代理节点。
@@ -91,12 +102,8 @@ noad: true
 >   * 也用于跨客户端（包括UE、Unity等）、服务器的依赖构建。用于管理客户端、服务器共享模块。
 > * [AtgwInnerCli-CSharp - atgateway的C\#适配](https://github.com/atframework/AtgwInnerCli-CSharp)（纯C客户端API的包装，可用于Unity 3D）
 
-* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)\(Vide Coding\), 文档 <https://aicr.atframe.work/>
-  * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
-  * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
-* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)\(Vide Coding\), 文档 <https://llm-usage.atframe.work/>
 * 高性能、跨平台C++协程框架: [libcopp][1] 。支持传统有栈协程和C++20无栈协程。提供同一设计模式抽象。
-* Redis高可用解决方案:  [hiredis-happ](https://github.com/owent/hiredis-happ)\(支持redis cluster集群，支持自动重试、断线重连、按需连接\)
+* Redis高可用解决方案:  [hiredis-happ](https://github.com/owent/hiredis-happ)（支持redis cluster集群，支持自动重试、断线重连、按需连接）
 * Excel转表工具集（Excel -&gt; Protobuf、Lua、Msgpack、Json、Xml\Javascript、UnrealEngine DataTable）: <https://github.com/xresloader>
   * 腾讯内部跨多个BG，数十个项目组使用。
   * 文档: <https://xresloader.atframe.work>
