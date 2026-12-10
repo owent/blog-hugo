@@ -16,7 +16,7 @@ noad: true
 * Github-主站: <https://github.com/owent>
 * Github-【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
-* 高性能、全异步、跨平台、去中心化游戏服务器框架\( [atframework](https://atframe.work/) \): 
+* 高性能、全异步、跨平台、去中心化游戏服务器框架（ [atframework](https://atframe.work/) ）: 
   * 开源地址: <https://github.com/atframework>, 文档: <https://atframe.work/>
   * 现代化C++框架，支持覆盖C++14到C++26。跨编译器Clang、GCC、MSVC支持，跨平台Linux、macOS、Windows支持。
   * 深度集成可观测性，以及基于可观测性的HPA。可以和K8S HPAv2打通并提供 **通用且高度可定制化的有状态服务的HPA解决方案** 。
@@ -36,7 +36,7 @@ noad: true
     * **对象路由系统**（业务层关注对象和action，消息路由、重试、路由表刷新和生命周期交给框架层处理）
     * 用户对象的多写单读的异步执行队列
     * 通用的 **分布式事务解决方案**
-      * 抽象事物管理和底层机制，共享 **协调者服务**， 设计定制化机制以适用于任意业务数据类型和支持业务层定制化。
+      * 抽象事物管理和底层机制，共享协调者服务， 设计定制化机制以适用于任意业务数据类型和支持业务层定制化。
       * 支持TCC和best-effort模型
       * 支持按业务特性配置性能和一致性取舍（默认Wound-wait，fallback wait-die冲突处理模型，支持Read Your Writes可见性等）
     * 支持海量通道的 **分布式消息队列系统**
@@ -91,12 +91,12 @@ noad: true
 >   * 也用于跨客户端（包括UE、Unity等）、服务器的依赖构建。用于管理客户端、服务器共享模块。
 > * [AtgwInnerCli-CSharp - atgateway的C\#适配](https://github.com/atframework/AtgwInnerCli-CSharp)（纯C客户端API的包装，可用于Unity 3D）
 
-* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)\(Vide Coding\), 文档 <https://aicr.atframe.work/>
+* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)（Vide Coding）, 文档 <https://aicr.atframe.work/>
   * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
   * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
-* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)\(Vide Coding\), 文档 <https://llm-usage.atframe.work/>
+* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)（Vide Coding）, 文档 <https://llm-usage.atframe.work/>
 * 高性能、跨平台C++协程框架: [libcopp][1] 。支持传统有栈协程和C++20无栈协程。提供同一设计模式抽象。
-* Redis高可用解决方案:  [hiredis-happ](https://github.com/owent/hiredis-happ)\(支持redis cluster集群，支持自动重试、断线重连、按需连接\)
+* Redis高可用解决方案:  [hiredis-happ](https://github.com/owent/hiredis-happ)（支持redis cluster集群，支持自动重试、断线重连、按需连接）
 * Excel转表工具集（Excel -&gt; Protobuf、Lua、Msgpack、Json、Xml\Javascript、UnrealEngine DataTable）: <https://github.com/xresloader>
   * 腾讯内部跨多个BG，数十个项目组使用。
   * 文档: <https://xresloader.atframe.work>
