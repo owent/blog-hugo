@@ -10,6 +10,7 @@ noad: true
 | ------------------------- | --------------------------------------------------------------- |
 | 性别： 男                 | E-Mail\(主\): [admin@owent.net](mailto:admin@owent.net)         |
 | Blog: <https://owent.net> | E-Mail\(备\): [owt5008137@live.com](mailto:owt5008137@live.com) |
+| Github: <https://github.com/owent> | |
 
 # 简介
 
