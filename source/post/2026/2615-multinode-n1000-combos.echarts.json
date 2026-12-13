@@ -3,7 +3,7 @@
     "aria": {
       "enabled": true,
       "label": {
-        "description": "1000 个节点使用不同加密与压缩组合时的总接收速率和吞吐量，另列 2 个节点的 LZ4 和 zstd 作为对照。"
+        "description": "1000 个节点使用不同加密与压缩组合时的总接收速率和吞吐量，另列 2 个节点的 LZ4、Snappy 和 zstd 作为对照。"
       }
     },
     "animation": false,
@@ -339,6 +339,87 @@
         }
       },
       {
+        "name": "Snappy（1000 节点）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          4045032,
+          3829403,
+          778479,
+          127388,
+          33447,
+          3761
+        ],
+        "symbol": "emptyTriangle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2.2,
+          "type": "solid",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy + AES-128-GCM（1000 节点）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          1764151,
+          1659240,
+          598974,
+          117421,
+          31804,
+          3585
+        ],
+        "symbol": "emptyDiamond",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dashed",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy（2 节点对照）",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          3967330,
+          3783642,
+          828757,
+          132978,
+          35072,
+          3880
+        ],
+        "symbol": "emptyCircle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 1.7,
+          "type": "dotted",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
         "name": "无加密无压缩（1000 节点）",
         "type": "line",
         "xAxisIndex": 1,
@@ -576,6 +657,87 @@
         },
         "itemStyle": {
           "color": "#be697e"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy（1000 节点）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          771.5,
+          934.9,
+          760.2,
+          995.2,
+          1045.2,
+          1101.7
+        ],
+        "symbol": "emptyTriangle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2.2,
+          "type": "solid",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy + AES-128-GCM（1000 节点）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          336.5,
+          405.1,
+          584.9,
+          917.4,
+          993.9,
+          1050.2
+        ],
+        "symbol": "emptyDiamond",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dashed",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy（2 节点对照）",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          756.7,
+          923.7,
+          809.3,
+          1038.9,
+          1096,
+          1136.8
+        ],
+        "symbol": "emptyCircle",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 1.7,
+          "type": "dotted",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
         },
         "emphasis": {
           "focus": "series"

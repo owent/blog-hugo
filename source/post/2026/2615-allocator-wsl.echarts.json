@@ -3,7 +3,7 @@
     "aria": {
       "enabled": true,
       "label": {
-        "description": "WSL2 同环境下 mimalloc 与 glibc 在明文、AES-128-GCM、LZ4 和 zstd 四种负载下的 QPS 与吞吐量对比。"
+        "description": "WSL2 上 mimalloc 与 glibc 在明文、AES-128-GCM、LZ4、Snappy 和 zstd 五种负载下的 QPS 与吞吐量。"
       }
     },
     "animation": false,
@@ -302,6 +302,58 @@
         }
       },
       {
+        "name": "Snappy · mimalloc",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          4541545,
+          930713,
+          152784,
+          21344,
+          4524
+        ],
+        "symbol": "pin",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "solid",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy · glibc",
+        "type": "line",
+        "xAxisIndex": 0,
+        "yAxisIndex": 0,
+        "data": [
+          3984916,
+          881581,
+          147544,
+          15981,
+          1076
+        ],
+        "symbol": "emptyPin",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dashed",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
         "name": "明文 · mimalloc",
         "type": "line",
         "xAxisIndex": 1,
@@ -504,6 +556,58 @@
         },
         "itemStyle": {
           "color": "#be697e"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy · mimalloc",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          866.2,
+          908.9,
+          1193.6,
+          1334.0,
+          1325.5
+        ],
+        "symbol": "pin",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "solid",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
+        },
+        "emphasis": {
+          "focus": "series"
+        }
+      },
+      {
+        "name": "Snappy · glibc",
+        "type": "line",
+        "xAxisIndex": 1,
+        "yAxisIndex": 1,
+        "data": [
+          760.1,
+          860.9,
+          1152.7,
+          998.8,
+          315.1
+        ],
+        "symbol": "emptyPin",
+        "symbolSize": 7,
+        "lineStyle": {
+          "width": 2,
+          "type": "dashed",
+          "color": "#9a60b4"
+        },
+        "itemStyle": {
+          "color": "#9a60b4"
         },
         "emphasis": {
           "focus": "series"

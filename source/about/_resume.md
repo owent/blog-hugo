@@ -21,8 +21,8 @@ noad: true
 
 # 主要成果
 
-* Github-主站: <https://github.com/owent>
-* Github-【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】: <https://github.com/open-telemetry/opentelemetry-cpp>
+* Github-主页: <https://github.com/owent>
+* Github-**【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】**: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
 * （Vide Coding）
   * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/), 文档 <https://aicr.atframe.work/>
@@ -61,7 +61,7 @@ noad: true
   * 提供一些常见服务的基础版本，比如合规服务、排行榜等。具体业务可以持续扩展。
   * 设计并实现 **P2P交易行系统**
     * 去中心化，全区全服，支持特殊区域隔离。全服订单数据和搜索推荐达到秒级实时性。
-    * 包含拍卖/一口价这种 **点对点交易行和同质化交易行（类似证券交易，根据全服市场交易情况动态调整基准价格）** 两种。
+    * 包含拍卖/一口价这种 **点对点交易行和同质化交易行（类似证券交易，在线撮合并根据全服市场交易情况动态调整基准价格）** 两种。
     * 基于可观测性的动态撮合策略、视图缓存策略和搜索缓存策略。
     * 支持任意的多标签组合（包含装备的随机词条、职业限定、套装等）的搜索和推荐，支持价格排序和推荐分排序。
     * 包含多种策略的个性化推荐（热销、近期热度高、帮玩家凑套装、帮玩家凑同品质全套装备等）。
