@@ -24,10 +24,12 @@ noad: true
 * Github-主站: <https://github.com/owent>
 * Github-【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
-* [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)（Vide Coding）, 文档 <https://aicr.atframe.work/>
-  * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
-  * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
-* [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)（Vide Coding）, 文档 <https://llm-usage.atframe.work/>
+* （Vide Coding）
+  * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)（Vide Coding）, 文档 <https://aicr.atframe.work/>
+    * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
+    * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
+  * [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)（Vide Coding）, 文档 <https://llm-usage.atframe.work/>
+  * （还在改进中，未全部完成，未开源）CoAgent：跨Agent协作、自动协调和跨设备任务调度方案
 * **高性能、全异步、跨平台、去中心化游戏服务器框架**（ [atframework](https://atframe.work/) ）: 
   * 开源地址: <https://github.com/atframework>, 文档: <https://atframe.work/>
   * 现代化C++框架，支持覆盖C++14到C++26。跨编译器Clang、GCC、MSVC支持，跨平台Linux、macOS、Windows支持。
@@ -84,13 +86,13 @@ noad: true
 >   * 动态拓扑，适用于策略路由，动态拓扑和上云时动态切换代理节点。
 >   * 支持 tcp、pipe、共享内存通道。
 >   * 支持golang版本并且和C++版本互通。
->   * Linux 下无加密无压缩时单核CPU承载300万+QPS或20Gbps吞吐，带加密时150万+QPS或接近16+Gbps吞吐。同时开加密和压缩时150万+QPS或接近8Gbps吞吐。
+>   * Linux 下无加密无压缩时单核CPU承载近400万QPS或50+Gbps吞吐，带加密时160万+QPS或接近30+Gbps吞吐。同时开加密和压缩时160万+QPS或10+Gbps吞吐。
 >   * 详细压测报告 <https://github.com/owent/libatbus/blob/main/docs/Benchmark.md>
 >   * (已支持后量子加密算法)
 > * [libatbus-go - 高性能进程间通信和管理(golang版本)](https://github.com/atframework/libatbus-go)
 >   * 跨平台，高性能。和C++版本互通。
 >   * 支持C++版本共享内存/本地内存通道外的所有通道。
->   * Linux 下无加密无压缩时平均到单核（算上GC开销）CPU承载90万+QPS或12Gbps吞吐，带加密时60万+QPS或接近5+Gbps吞吐。同时开加密和压缩时60万+QPS或接近6Gbps(解压方)/3Gbps(压缩方)吞吐。
+>   * Linux 下无加密无压缩时平均到单核（算上GC开销）CPU承载260万+QPS或40+Gbps吞吐，带加密时80万+QPS或接近20+Gbps吞吐。同时开加密和压缩时接近80万QPS或接近6Gbps(解压方)/3Gbps(压缩方)吞吐。
 >   * 详细压测报告 <https://github.com/atframework/libatbus-go/blob/main/docs/Benchmark.md>
 >   * (已支持后量子加密算法)
 > * [libatapp - 服务器应用框架(C++版本)](https://github.com/atframework/libatapp)
