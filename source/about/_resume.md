@@ -25,10 +25,10 @@ noad: true
 * Github-【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
 * （Vide Coding）
-  * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)（Vide Coding）, 文档 <https://aicr.atframe.work/>
+  * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/), 文档 <https://aicr.atframe.work/>
     * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
     * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
-  * [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/)（Vide Coding）, 文档 <https://llm-usage.atframe.work/>
+  * [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/), 文档 <https://llm-usage.atframe.work/>
   * （还在改进中，未全部完成，未开源）CoAgent：跨Agent协作、自动协调和跨设备任务调度方案
 * **高性能、全异步、跨平台、去中心化游戏服务器框架**（ [atframework](https://atframe.work/) ）: 
   * 开源地址: <https://github.com/atframework>, 文档: <https://atframe.work/>
