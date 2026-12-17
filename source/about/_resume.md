@@ -30,6 +30,8 @@ noad: true
     * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
   * [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/), 文档 <https://llm-usage.atframe.work/>
   * （还在改进中，未全部完成，未开源）CoAgent：跨Agent协作、自动协调和跨设备任务调度方案
+* **UE DS性能优化分析和方案设计评估**
+  * 网络同步、链路加速、种子进程等
 * **高性能、全异步、跨平台、去中心化游戏服务器框架**（ [atframework](https://atframe.work/) ）: 
   * 开源地址: <https://github.com/atframework>, 文档: <https://atframe.work/>
   * 现代化C++框架，支持覆盖C++14到C++26。跨编译器Clang、GCC、MSVC支持，跨平台Linux、macOS、Windows支持。
@@ -149,7 +151,7 @@ noad: true
   * **交易行服务**
   * 多个业务组件包括邮件、聊天和上述部分服务对应的功能模块
   * 架构优化和构建系统优化
-* 部分UE的基建和功能对接
+* 部分UE的基建和功能对接和优化（包括和服务间通信、种子进程方案等）
 * 负责公司运维框架体系，各类IT系统管理，各类云原生环境搭建管理
 * 负责公司研发环境、网络规划实施以及各类devops系统管理
 * 继续维护多个项目跨平台技术构建和各类研发工具研发集成
@@ -200,6 +202,7 @@ noad: true
 >   * 跨平台构建系统(兼容vcpkg但比vcpkg有更好的定制化能力和兼容性)。
 >   * 兼容性: 支持GCC 4.8-最新版本，支持Clang 8-最新版本，对外开源版本支持 MSVC 19或以上
 >   * 现代化: 支持C++11到C++20。支持大量C++17、C++20以及少量C++23+的能力下放。（比如: C++ 20协程、Text Formatting等）
+> * 参与UE DS性能优化分析和方案评估
 > * 模板引擎和代码生器
 > * 转表工具链 [xresloader][2] 和相关编辑器(UnrealEngine)支持
 > * 跨平台开发支持（客户端、服务器共享模块）
