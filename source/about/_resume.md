@@ -17,7 +17,9 @@ noad: true
 前腾讯T12专家工程师、15年+游戏研发经验（深耕游戏服务端研发以及客户端跨平台中间件）、10年+研发团队管理经验、一直处于一线研发主力、多个项目的服务器主程序、多款上线游戏的完整研发运营经验。多次以技术负责人的职责合伙创业，有超强的抗压能力和团队组织协作能力。
 长期保持对技术的热爱，并深度钻研各类前沿技术，探索在业务实践上的可能性。
 
-> 近期看完了大预言模型从基础原理、标准注意力、线性注意力，一路到Kimi K3注意力的论文，并手搓了标准注意力和Kimi K3注意力（KDA:MLA 3:1）的训练和推理流程代码。
+> - 近期看完了大预言模型从基础原理、标准注意力、线性注意力，一路到Kimi K3注意力的论文，并手搓了标准注意力和Kimi K3注意力（KDA:MLA 3:1）的训练和推理流程代码。
+> - 从0到1设计开发了 **AI Agent服务 [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/)**, 已经上线部署并帮前后端多个组件发现了 1000+ BUG。
+> - 还有一个未完成的Agent项目 CoAgent：适用于游戏工程的任务派发、跨Agent协作、自动协调和跨设备任务调度方案。类似Orca，但有更复杂的Worker管理、调度和Agent执行过程中的实时协调能力。
 
 # 项目及经历
 
@@ -216,13 +218,18 @@ noad: true
 * Github-主页: <https://github.com/owent>
 * Github-**【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】**: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
-* （Vide Coding）
+* AI 相关的探索和研发
   * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/), 文档 <https://aicr.atframe.work/>
-    * 内置Agent，包含任务规划、模型选路、ReAct以及自循环验证重新规划、自回归分析优化、知识库以及索引优化机制等。
+    * **已经上线部署并帮前后端多个组件发现了 1000+ BUG。**
+    * 内置Agent。包含任务规划、模型选路、ReAct流程、沙箱机制、自回归分析优化、知识库以及索引优化机制等。组件插件化设计。
     * 特色功能: 模型链、专项Agent、按任务复杂度路由、技能路由、多种知识库方案。知识库、技能路由、任务模型路由、专项Agent策略等的自回归评估方案。
     * 集成多个VCS工具(github,gitea,p4)和多种IM 工具(飞书、企业微信、slack、discord、telegram)
   * [LLMUsage - 统计本机的所有AI agent用量](https://github.com/owent/llm-usage/), 文档 <https://llm-usage.atframe.work/>
-  * （还在改进中，未全部完成，未开源）CoAgent：跨Agent协作、自动协调和跨设备任务调度方案
+  * CoAgent（还在改进中，未全部完成，暂未开源）：适用于游戏工程的任务派发、跨Agent协作、自动协调和跨设备任务调度方案。类似Orca，但有更复杂的Worker管理、调度和Agent执行过程中的实时协调能力。
+    * 分管理端（Workspace）、服务中继（Hub）、工作机端（Worker）、Agent集成MCP工具四个组件。允许管理端远程管理工作机。
+    * 管理端和工作机都内置Agent，并可以通过ACP或A2A调用本机的外部Agent（Codex、zcode、pi、oh-my-pi、Antigravity等）。并配置模型链指向本机的不同Agent的不通模型+思考强度。
+    * 管理端可根据任务内容分发到工作机上，并自动决策使用的任务模型链。也可以本地运行。
+    * 管理端、工作机、外部Agent直接集成MCP时，执行任务会自动上报涉及的资源并互相发现冲突并协调工作。
 * **UE DS性能优化分析和方案设计评估**
   * 网络同步、链路加速、种子进程等
 * **高性能、全异步、跨平台、去中心化游戏服务器框架**（ [atframework](https://atframe.work/) ）: 
