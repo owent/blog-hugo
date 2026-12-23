@@ -218,7 +218,7 @@ noad: true
 * Github-主页: <https://github.com/owent>
 * Github-**【CNCF云原生计算基金会-可观测性领域-opentelemetry-cpp核心贡献者】**: <https://github.com/open-telemetry/opentelemetry-cpp>
   * C++/C++ Contrib 子板块 Approver 角色和主要贡献者之一。
-* AI 相关的探索和研发
+* **AI 相关的探索和研发**
   * [AICodeReviewer - AI自动化Code Review](https://github.com/atframework/AICodeReviewer/), 文档 <https://aicr.atframe.work/>
     * **已经上线部署并帮前后端多个组件发现了 1000+ BUG。**
     * 内置Agent。包含任务规划、模型选路、ReAct流程、沙箱机制、自回归分析优化、知识库以及索引优化机制等。组件插件化设计。
